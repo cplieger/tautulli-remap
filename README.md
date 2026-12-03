@@ -16,6 +16,8 @@ tautulli-remap keeps your Tautulli history attached to your library, in four way
 
 It runs a pass on a timer you set, or only when you start one.
 
+A pass finds nothing to fix today. Telling a history entry whose item Plex deleted from one Plex never held it needs more than an answer about a single rating key: a reverse proxy, or an address that reaches another Plex, answers the same way, and acting on that answer rewrites history that was right. Until a pass can walk a library from end to end, it reads your history, reports that it cannot tell, and leaves Tautulli untouched. [docs/how-it-works.md](docs/how-it-works.md) explains it.
+
 ## Who it is for
 
 tautulli-remap is built for people who run Tautulli beside a Plex Media Server and have moved files, re-added content or rebuilt a library. Plex then gives those items new internal IDs, called rating keys, while Tautulli keeps the old ones. It covers movie and TV libraries, not music or photos. Without it, you would click Fix Match on each broken item in Tautulli, one at a time.

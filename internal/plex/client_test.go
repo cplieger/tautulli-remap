@@ -30,49 +30,6 @@ func TestNewRejectsBadURL(t *testing.T) {
 	}
 }
 
-func TestItemExists(t *testing.T) {
-	tests := []struct {
-		name       string
-		status     int
-		wantExists bool
-		wantErr    bool
-	}{
-		{name: "200 exists", status: http.StatusOK, wantExists: true},
-		{name: "404 definitively gone", status: http.StatusNotFound},
-		{name: "401 undetermined fails closed", status: http.StatusUnauthorized, wantErr: true},
-		{name: "500 undetermined fails closed", status: http.StatusInternalServerError, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-			})
-			got, err := c.ItemExists(t.Context(), "123")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.wantExists {
-				t.Errorf("exists = %v, want %v", got, tt.wantExists)
-			}
-		})
-	}
-}
-
-// TestItemExists_RejectsNonNumericKeys pins the workflow rule: a
-// non-numeric key can never be a real Plex key, so it is not-exists
-// (false, nil) without any request reaching the server.
-func TestItemExists_RejectsNonNumericKeys(t *testing.T) {
-	c := newTestClient(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("request reached the server for a non-numeric key")
-	})
-	for _, key := range []string{"", "abc", "12abc", "1 2", "12/../13"} {
-		got, err := c.ItemExists(t.Context(), key)
-		if err != nil || got {
-			t.Errorf("ItemExists(%q) = (%v, %v), want (false, nil)", key, got, err)
-		}
-	}
-}
-
 func TestLibrarySections(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/library/sections" {
@@ -161,14 +118,17 @@ func TestLibraryAll_ErrorPropagates(t *testing.T) {
 
 func TestResolveEpisodeShow(t *testing.T) {
 	tests := []struct {
-		name string
-		body string
-		want string
+		name    string
+		body    string
+		want    string
+		wantErr bool
 	}{
 		{name: "unanimous grandparent resolves", want: "42", body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"42"},{"grandparentRatingKey":"42"}]}}`},
-		{name: "ambiguous refuses to guess", want: "", body: `{"MediaContainer":{"Metadata":[
+		{name: "disagreeing shows are an error", wantErr: true, body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"42"},{"grandparentRatingKey":"43"}]}}`},
+		{name: "non-canonical show key is an error", wantErr: true, body: `{"MediaContainer":{"Metadata":[
+			{"grandparentRatingKey":"42abc"}]}}`},
 		{name: "no matches", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
 	}
 	for _, tt := range tests {
@@ -181,21 +141,24 @@ func TestResolveEpisodeShow(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			})
 			got, err := c.ResolveEpisodeShow(t.Context(), "plex://episode/abc123")
-			if err != nil {
-				t.Fatal(err)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 			if got != tt.want {
 				t.Errorf("show = %q, want %q", got, tt.want)
 			}
 		})
 	}
-	t.Run("empty guid short-circuits", func(t *testing.T) {
+	t.Run("unusable guid is refused without a request", func(t *testing.T) {
 		c := newTestClient(t, func(http.ResponseWriter, *http.Request) {
 			t.Error("request sent for empty GUID")
 		})
 		got, err := c.ResolveEpisodeShow(t.Context(), "")
-		if err != nil || got != "" {
-			t.Errorf("= (%q, %v), want empty no-op", got, err)
+		if err == nil {
+			t.Error("nil error for an empty GUID")
+		}
+		if got != "" {
+			t.Errorf("show = %q, want empty", got)
 		}
 	})
 	t.Run("error fails closed", func(t *testing.T) {

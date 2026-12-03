@@ -37,19 +37,6 @@ func New(plexURL string, token plexapi.Token) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// ItemExists reports whether a Plex library item with the given rating key
-// currently exists. A non-numeric key is treated as not-exists (false, nil).
-// A 200 means it exists, a 404 means it definitively does not; any other
-// failure returns an error — callers must fail closed rather than treat the
-// item as stale.
-func (c *Client) ItemExists(ctx context.Context, ratingKey string) (bool, error) {
-	if !remap.RatingKey(ratingKey).IsValid() {
-		slog.Warn("invalid rating key (non-numeric)", "key", ratingKey)
-		return false, nil
-	}
-	return c.api.ItemExists(ctx, plexapi.RatingKey(ratingKey))
-}
-
 // LibrarySections returns all library sections. A non-nil error means the
 // list could not be fetched; callers treat that as a degraded Plex rather
 // than an empty library.
@@ -104,8 +91,9 @@ func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.Lib
 
 // ResolveEpisodeShow resolves a Plex episode GUID (plex://episode/<hash>)
 // to the rating key of the show that currently contains it. Returns ("", nil)
-// when the GUID matches nothing or is ambiguous (multiple shows); a non-nil
-// error means the lookup could not be completed.
+// only when the GUID matched nothing; matches disagreeing on their show, and
+// a match whose show key is not a canonical rating key, are errors, as is a
+// lookup that could not be completed.
 func (c *Client) ResolveEpisodeShow(ctx context.Context, episodeGUID string) (string, error) {
 	show, err := c.api.ShowForEpisodeGUID(ctx, episodeGUID)
 	if err != nil {

@@ -9,13 +9,13 @@ Plex gives every movie, show, season and episode an internal ID, its rating key.
 ## One pass, step by step
 
 1. It reads Tautulli's watch history for movies and TV episodes, 1,000 entries per request, half a second apart. Episodes are grouped under their show. If the history holds more entries than `MAX_HISTORY_RECORDS`, the pass stops here.
-2. It asks Plex whether each rating key still exists, 8 at a time. A key Plex answers "not found" for is stale. Any other Plex error stops the pass, so an outage never reads as missing content.
+2. It looks for history entries whose rating key points at an item Plex no longer holds. It finds none, and asks Plex nothing: an answer about one rating key cannot tell a deleted item from an item this Plex never held, because the answer names no server. A reverse proxy, or an address that reaches a different Plex, answers exactly like a Plex that lost the item, and acting on that answer rewrites correct history. Until a pass can walk a library from end to end, no entry is stale and the pass stops here, having changed nothing.
 3. It reads every movie and TV library in Plex to build its lookup tables. If one library fails to load, the pass stops, because an incomplete table could match an item to the wrong title.
 4. It resolves stale shows through their episodes, then matches every stale item with the methods below.
 5. With `DRY_RUN=false`, it backs up Tautulli's database and updates each match. With `DRY_RUN=true`, it only logs each match.
 6. If it updated anything, it clears Tautulli's recently added list.
 
-Each pass that gets past its checks ends with a `scan complete` line. A pass that stops early logs its reason instead. The `scan complete` line counts the entries read, the stale, matched and unmatched ones, and the updates made and failed. Every stale item no method could match gets its own `no match` line with its title, year and old key. An entry for an item you deleted from Plex stays stale, so it gets that line on every pass.
+Each pass that gets past its checks ends with a `scan complete` line. A pass that stops early logs its reason instead. The `scan complete` line counts the entries read, the stale, matched and unmatched ones, and the updates made and failed. While step 2 finds no stale entry, every pass logs `stale-key detection unavailable` and the counts after the entries read are zero. Steps 3 to 6 below describe what a pass does once it has stale entries to work with, and every stale item no method could match gets its own `no match` line with its title, year and old key.
 
 ## Match methods, most precise first
 
