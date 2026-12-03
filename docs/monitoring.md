@@ -12,7 +12,9 @@ tautulli-remap serves no metrics page and ships no alert rules. It hands each pa
 
 ## Logs
 
-tautulli-remap logs to standard error in `key=value` text, at INFO and above. Each pass that gets past its checks ends with a `scan complete` line. It counts the history entries read, the stale, matched and unmatched ones, and the updates made and failed. Every stale item no method could match gets a `no match` line with its title, year and old key, on every pass until you fix it. A pass that stops early logs its reason instead, and a failed timed pass adds a `run failed` line with `consecutive_failures`.
+tautulli-remap logs to standard error in `key=value` text, at INFO and above. Each pass that gets past its checks ends with a `scan complete` line. It counts the history entries read, the stale, matched and unmatched ones, and the updates made and failed. A pass that stops early logs its reason instead, and a failed timed pass adds a `run failed` line with `consecutive_failures`.
+
+Every pass also logs `stale-key detection unavailable` at WARN. That line is the expected state today, not a fault, and while it appears every count after the entries read is zero. The `no match` line for a stale item no method could match returns when step 2 can answer again.
 
 A pass started with `tautulli-remap trigger` writes its lines to the output of the command that ran it, which is your scheduler's log or your terminal. They never appear in `docker logs tautulli-remap`.
 
@@ -22,7 +24,7 @@ No alert rule reads the log. Search it by message when a pass fails. [Troublesho
 
 The app opens no port, so nothing outside the container can probe it.
 
-**What healthy means.** With `REMAP_INTERVAL` set to a duration, the container is healthy while passes succeed. It turns unhealthy after 3 failed passes in a row, or when no pass has succeeded for 3 intervals, which is 72 hours at `24h`. The second case covers a pass that hangs and a timer that stopped. The next good pass makes it healthy again.
+**What healthy means.** With `REMAP_INTERVAL` set to a duration, the container is healthy while passes succeed. It turns unhealthy after 3 failed passes in a row, or when no pass has succeeded for 3 intervals, which is 72 hours at `24h`. The second case covers a pass that hangs and a timer that stopped. The next good pass makes it healthy again. While step 2 is on hold, a pass contacts Plex for nothing, so an unreachable Plex or a wrong Plex token fails no pass and leaves the container healthy. Check `PLEX_URL` and `PLEX_TOKEN` by hand.
 
 With `REMAP_INTERVAL=off`, the container is healthy while it runs. A trigger never changes the container's health, whatever its result. A scheduler that stops firing is not something the container can see. [When a pass counts as failed](how-it-works.md#when-a-pass-counts-as-failed) lists the failures.
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -322,14 +323,24 @@ func TestCollectTautulliItems_CancelDuringPagination(t *testing.T) {
 
 // TestFindStaleKeys_ClaimsNoAbsence pins the missing stale signal: no by-key
 // Plex answer witnesses an absent item, so every history key stays off the
-// remap path until a complete section walk can answer for it.
+// remap path until a complete section walk can answer for it. The warning is
+// the only sign an operator gets that the step is inert, so it is pinned here
+// too (docs/monitoring.md documents the line).
 func TestFindStaleKeys_ClaimsNoAbsence(t *testing.T) {
+	buf := captureLogs(t)
 	items := map[string]remap.TautulliEntry{
 		"42":  {Title: textsafe.NewUntrusted("Still held"), MediaType: remap.Movie},
 		"999": {Title: textsafe.NewUntrusted("Answered 404"), MediaType: remap.Movie},
 	}
 	if stale := findStaleKeys(items); len(stale) != 0 {
 		t.Errorf("findStaleKeys = %v, want none (no by-key answer proves an item is gone)", stale)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "stale-key detection unavailable") {
+		t.Errorf("every pass must log the stale-key detection unavailable warning at WARN; got log:\n%s", out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("history_items=%d", len(items))) {
+		t.Errorf("the warning must carry history_items=%d; got log:\n%s", len(items), out)
 	}
 }
 
@@ -647,11 +658,13 @@ func TestClearRecentlyAdded_HTTPError(t *testing.T) {
 	}
 }
 
-// TestRun_PlexNotFoundNeverRemaps pins the rule this port installs: Plex
-// answering 404 for a history key is no evidence the item is gone, because a
-// proxy or a wrong base URL answers a by-key read the same way. The pass asks
-// Plex nothing by key, writes nothing to Tautulli, and still reports success.
-func TestRun_PlexNotFoundNeverRemaps(t *testing.T) {
+// TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite pins the rule this port
+// installs: Plex answering 404 for a history key is no evidence the item is
+// gone, because a proxy or a wrong base URL answers a by-key read the same
+// way. The pass asks Plex nothing by key, writes nothing to Tautulli, and
+// still reports success. The Plex section, listing and 404 arms are served so
+// the test goes red if a pass ever puts a key on the remap path again.
+func TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite(t *testing.T) {
 	var mu sync.Mutex
 	var cmds []string
 	var byKeyReads int
@@ -704,6 +717,197 @@ func TestRun_PlexNotFoundNeverRemaps(t *testing.T) {
 		if c == "backup_db" {
 			t.Error("backup_db called: a pass with no mapping to apply must not spend a backup")
 		}
+	}
+}
+
+// --- remapStale: steps 3 to 6, driven by a stale set ---
+
+// Plex fixtures for the remapStale tests: one movie library, holding either
+// the item staleMovie matches by metadata ID or an unrelated one.
+const (
+	moviesSectionList = `{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`
+	noSectionList     = `{"MediaContainer":{"Directory":[]}}`
+	matchingMovieRow  = `{"MediaContainer":{"Metadata":[
+		{"title":"Stale Movie","ratingKey":"200","year":2020,
+		 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
+	]}}`
+	otherMovieRow = `{"MediaContainer":{"Metadata":[
+		{"title":"Entirely Different","ratingKey":"200","year":1999,
+		 "guid":"plex://movie/y","Guid":[{"id":"imdb://tt9999999"}]}
+	]}}`
+)
+
+// staleMovie is the stale set these tests hand to remapStale directly, since
+// step 2 witnesses no absence and reaches it with nothing (findStaleKeys).
+func staleMovie() map[string]remap.TautulliEntry {
+	return map[string]remap.TautulliEntry{
+		"100": {Title: textsafe.NewUntrusted("Stale Movie"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt1111111"},
+	}
+}
+
+// remapStaleServer serves the given Plex section list and item listing, and
+// hands every Tautulli command to cmds.
+func remapStaleServer(t *testing.T, sections, items string, cmds http.HandlerFunc) *config.Config {
+	t.Helper()
+	return testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("cmd") != "":
+			cmds(w, r)
+		case strings.HasSuffix(r.URL.Path, "/library/sections"):
+			w.Write([]byte(sections))
+		case strings.Contains(r.URL.Path, "/sections/1/all"):
+			w.Write([]byte(items))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	})
+}
+
+// TestRemapStale_MatchedItemIsRemapped pins the write path and its order: a
+// matched item is written to Tautulli, the backup precedes that first write
+// because it is the only way back, and a pass whose updates all landed
+// reports success.
+func TestRemapStale_MatchedItemIsRemapped(t *testing.T) {
+	var mu sync.Mutex
+	var cmds []string
+	cfg := remapStaleServer(t, moviesSectionList, matchingMovieRow, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cmds = append(cmds, r.URL.Query().Get("cmd"))
+		mu.Unlock()
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = false
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (the one update landed and none failed)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(cmds, "update_metadata_details") {
+		t.Errorf("cmds = %v, want update_metadata_details for the matched item", cmds)
+	}
+	if i := slices.Index(cmds, "backup_db"); i != 0 {
+		t.Errorf("backup_db at index %d of %v, want 0: the recovery point must exist before the first write", i, cmds)
+	}
+}
+
+// TestRemapStale_ShutdownDuringRemapReturnsFalse pins the post-apply guard: a
+// shutdown interrupts an update without counting it as a failure, so a pass
+// cancelled mid-remap would otherwise read as a clean one.
+func TestRemapStale_ShutdownDuringRemapReturnsFalse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	o := New(&fakePlex{}, &shutdownOnUpdateTautulli{cancel: cancel}, &config.Config{DryRun: false})
+	stale := map[string]remap.TautulliEntry{
+		"100": {Title: textsafe.NewUntrusted("Test"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt0001"},
+	}
+
+	if o.remapStale(ctx, stale, len(stale)) {
+		t.Error("remapStale() = true, want false when a shutdown cancelled the pass during the remap phase")
+	}
+}
+
+// TestRemapStale_BackupFailureAborts pins two contracts of the live backup.
+// backup_db is sent once, because Tautulli writes another full copy for every
+// request and nothing prunes them, and Tautulli's own error verdict means no
+// backup was written. Either way the pass aborts before any write.
+func TestRemapStale_BackupFailureAborts(t *testing.T) {
+	cases := []struct {
+		name   string
+		backup func(w http.ResponseWriter, attempt int)
+	}{
+		{"server error is not retried", func(w http.ResponseWriter, attempt int) {
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		}},
+		{"error result counts as no backup", func(w http.ResponseWriter, _ int) {
+			w.Write([]byte(`{"response":{"result":"error","message":"Failed to create backup."}}`))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			callCounts := map[string]int{}
+			cfg := remapStaleServer(t, moviesSectionList, matchingMovieRow, func(w http.ResponseWriter, r *http.Request) {
+				cmd := r.URL.Query().Get("cmd")
+				mu.Lock()
+				callCounts[cmd]++
+				attempt := callCounts[cmd]
+				mu.Unlock()
+				if cmd == "backup_db" {
+					tc.backup(w, attempt)
+					return
+				}
+				w.Write([]byte(`{"response":{"result":"success"}}`))
+			})
+			cfg.DryRun = false
+			orch := newOrch(t, cfg)
+			stale := staleMovie()
+
+			if orch.remapStale(t.Context(), stale, len(stale)) {
+				t.Error("remapStale() = true, want false when backup_db failed in live mode (no recovery point)")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if callCounts["backup_db"] != 1 {
+				t.Errorf("backup_db sent %d times, want 1 (each request writes another backup file)", callCounts["backup_db"])
+			}
+			if callCounts["update_metadata_details"] != 0 {
+				t.Errorf("update_metadata_details sent %d times after a failed backup, want 0", callCounts["update_metadata_details"])
+			}
+			if callCounts["delete_recently_added"] != 0 {
+				t.Errorf("delete_recently_added sent %d times after a failed backup, want 0", callCounts["delete_recently_added"])
+			}
+		})
+	}
+}
+
+// TestRemapStale_UnmatchedSkipsBackup pins the deferred backup: a stale item
+// no method matched leaves nothing to write, so the pass spends no backup and
+// still counts as a success.
+func TestRemapStale_UnmatchedSkipsBackup(t *testing.T) {
+	var mu sync.Mutex
+	backupCalled := false
+	cfg := remapStaleServer(t, moviesSectionList, otherMovieRow, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cmd") == "backup_db" {
+			mu.Lock()
+			backupCalled = true
+			mu.Unlock()
+		}
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = false
+	cfg.FallbackTitleYear = true
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (an unmatched stale item is not a failure)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if backupCalled {
+		t.Error("backup_db called with zero mappings ready; the gate must skip it")
+	}
+}
+
+// TestRemapStale_EmptyPlexIndexAborts pins the index guard: an index holding
+// nothing cannot match, and matching against it would read as a library that
+// lost every item.
+func TestRemapStale_EmptyPlexIndexAborts(t *testing.T) {
+	cfg := remapStaleServer(t, noSectionList, matchingMovieRow, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = true
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Error("remapStale() = true, want false when the Plex library index is empty")
 	}
 }
 

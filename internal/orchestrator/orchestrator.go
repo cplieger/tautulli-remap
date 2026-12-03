@@ -158,6 +158,13 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 		return true
 	}
 
+	return o.remapStale(ctx, stale, len(tautulliItems))
+}
+
+// remapStale carries one pass's stale set through steps 3 to 6 (index, match,
+// backup, write, clear) and returns the pass verdict. historyCount is the
+// number of history entries the pass read, for the summary line.
+func (o *Orchestrator) remapStale(ctx context.Context, stale map[string]remap.TautulliEntry, historyCount int) bool {
 	// Step 3: Build Plex library index
 	idx, ok := o.buildIndex(ctx)
 	if !ok {
@@ -196,7 +203,7 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 	// Step 6: Clear recently added (see clearIfNeeded for the policy).
 	cleared := o.clearIfNeeded(ctx, updated, len(matched))
 
-	logScanComplete(len(tautulliItems), len(stale), len(matched), len(unmatched), updated, failed, o.cfg.DryRun)
+	logScanComplete(historyCount, len(stale), len(matched), len(unmatched), updated, failed, o.cfg.DryRun)
 
 	return passOutcome{updated: updated, failed: failed, aborted: aborted, cleared: cleared}.succeeded()
 }
@@ -447,8 +454,7 @@ func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.Tautul
 // key through one of their retained episode GUIDs. Movies and shows without
 // episode GUIDs are skipped. Resolution is best-effort: a lookup error for
 // one show falls through to the index-based fallbacks rather than aborting
-// the run; a genuine Plex outage is already caught by the stale-key check and
-// the index build.
+// the run; a genuine Plex outage is already caught by the index build.
 func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) map[string]string {
 	var mu sync.Mutex
 	resolved := map[string]string{}

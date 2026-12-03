@@ -7,20 +7,18 @@ tautulli-remap reconnects your Tautulli watch history and statistics to the righ
 
 ## What it does
 
-tautulli-remap keeps your Tautulli history attached to your library, in four ways:
+tautulli-remap keeps your Tautulli history attached to your library, in four ways.
 
-- Finds every history entry that points at a movie or show Plex no longer knows.
-- Matches each one to your library by its TMDB, TVDB, IMDb or Plex metadata ID, then by title and year.
-- Fixes each matched show's seasons and episodes along with the show.
-- Previews every change by default, and backs up Tautulli before it writes.
+- Finds history entries pointing at a movie or show Plex no longer knows. On hold, so a pass fixes nothing.
+- Matches each one by its TMDB, TVDB, IMDb or Plex metadata ID, then by title and year.
+- Fixes each matched show's seasons and episodes too.
+- Previews every change by default, and backs up Tautulli first.
 
-It runs a pass on a timer you set, or only when you start one.
-
-A pass finds nothing to fix today. Telling a history entry whose item Plex deleted from one Plex never held it needs more than an answer about a single rating key: a reverse proxy, or an address that reaches another Plex, answers the same way, and acting on that answer rewrites history that was right. Until a pass can walk a library from end to end, it reads your history, reports that it cannot tell, and leaves Tautulli untouched. [docs/how-it-works.md](docs/how-it-works.md) explains it.
+It runs a pass on a timer you set, or only when you start one. [How tautulli-remap works](docs/how-it-works.md) explains the hold.
 
 ## Who it is for
 
-tautulli-remap is built for people who run Tautulli beside a Plex Media Server and have moved files, re-added content or rebuilt a library. Plex then gives those items new internal IDs, called rating keys, while Tautulli keeps the old ones. It covers movie and TV libraries, not music or photos. Without it, you would click Fix Match on each broken item in Tautulli, one at a time.
+tautulli-remap is built for people who run Tautulli beside a Plex Media Server and have moved files, re-added content or rebuilt a library. It covers movie and TV libraries, not music or photos. Without it, you would click Fix Match on each broken item in Tautulli, one at a time.
 
 You need a Tautulli instance and its API key, and a Plex Media Server and a Plex token for it.
 
@@ -65,13 +63,13 @@ services:
    Use the addresses you open Tautulli and Plex at from another device on your network, with `http://` and the port, not `localhost`.
 5. Run `docker compose up -d`.
 
-The first pass starts right away and only previews. Run `docker logs tautulli-remap`. You should see one `remap` line for each item it would fix, with its title, old key, new key and match method. A `scan complete` line ends the pass. If you see `failed to get history`, check the Tautulli address and API key.
+The first pass starts right away and only previews. Run `docker logs tautulli-remap`. While the first step is on hold, the pass logs `stale-key detection unavailable` and ends with a `scan complete` line whose counts after the entries read are zero. Once that step can answer, you see one `remap` line for each item it would fix, with its title, old key, new key and match method. If you see `failed to get history`, check the Tautulli address and API key.
 
 ## Apply the changes
 
 When the `remap` lines look right, set `DRY_RUN=false` in `compose.yaml` and run `docker compose up -d` again. Before its first change, each pass asks Tautulli to back up its database. If that backup fails, the pass stops without changing anything.
 
-When two Plex items share a title and year, tautulli-remap does not guess between them. Unless a metadata ID matches, that entry stays as it is and gets a `no match` line in the log. [How tautulli-remap works](docs/how-it-works.md) explains each match method.
+When two Plex items share a title and year, tautulli-remap does not guess between them. Unless a metadata ID matches, that entry stays as it is and gets a `no match` line in the log once the first step can tell which entries are stale. [How tautulli-remap works](docs/how-it-works.md) explains each match method.
 
 After it updates history, it empties Tautulli's whole recently added list, because entries there can still point at old items. Tautulli's API cannot remove single entries. Tautulli fills the list again from Plex. A later pass finds nothing left to fix and changes nothing.
 
@@ -105,7 +103,8 @@ With `REMAP_INTERVAL` set to a duration, the container turns unhealthy when pass
 
 - The container restarts in a loop with `failed to load configuration`. `TAUTULLI_API_KEY` or `PLEX_TOKEN` did not reach it. Check `.env`, then run `docker compose up -d`.
 - The log says `failed to get history`. The Tautulli address or API key is wrong, or Tautulli is down.
-- The log says `aborting run: Plex returned errors`. The Plex address or token is wrong, or Plex is down. The pass stops before it changes anything.
+- The log says `stale-key detection unavailable`. Every pass logs it while the first step is on hold, and it is not a fault.
+- No pass reports a Plex problem. While that step is on hold a pass contacts Plex for nothing, so a wrong `PLEX_URL` or `PLEX_TOKEN` is not reported and the container stays healthy. Check both by hand against your Plex server.
 - The log says `another remap pass is already running`. A pass started while another one ran, and was refused. Start it again once the first one ends.
 
 ## Monitoring
