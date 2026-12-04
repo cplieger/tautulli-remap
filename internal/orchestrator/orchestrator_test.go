@@ -1668,6 +1668,49 @@ func TestResolveStaleShows_ErroredResolutionIsReportedUnresolved(t *testing.T) {
 	}
 }
 
+// TestResolveStaleShows_ShutdownIsNotReportedAsAPlexRefusal pins the
+// attribution: a lookup the pass cut off itself must not reach the caller as a
+// show Plex would not name.
+func TestResolveStaleShows_ShutdownIsNotReportedAsAPlexRefusal(t *testing.T) {
+	stale := map[string]remap.TautulliEntry{
+		"10": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/a", "plex://episode/b"}},
+	}
+	tests := []struct {
+		name   string
+		answer func(ctx context.Context) (string, error)
+	}{
+		{
+			name: "the shutdown landed during the request",
+			answer: func(ctx context.Context) (string, error) {
+				return "", fmt.Errorf("get /library/all: %w", ctx.Err())
+			},
+		},
+		{
+			name:   "the shutdown landed between two GUIDs",
+			answer: func(context.Context) (string, error) { return "", nil },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fp := &resolveFakePlex{resolve: func(reqCtx context.Context, _ string) (string, error) {
+				cancel()
+				return tc.answer(reqCtx)
+			}}
+			o := New(fp, &fakeTautulli{}, &config.Config{})
+
+			resolved, unresolved := o.resolveStaleShows(ctx, stale)
+			if len(unresolved) != 0 {
+				t.Errorf("unresolved = %v, want none: the shutdown cut the lookup off, so Plex refused nothing", unresolved)
+			}
+			if len(resolved) != 0 {
+				t.Errorf("resolved = %v, want none", resolved)
+			}
+		})
+	}
+}
+
 func TestResolveOneShow_TriesUntilResolvedToleratingErrors(t *testing.T) {
 	var calls int32
 	fp := &resolveFakePlex{resolve: func(_ context.Context, guid string) (string, error) {

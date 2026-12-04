@@ -104,7 +104,8 @@ With `REMAP_INTERVAL` set to a duration, the container turns unhealthy when pass
 - The container restarts in a loop with `failed to load configuration`. `TAUTULLI_API_KEY` or `PLEX_TOKEN` did not reach it. Check `.env`, then run `docker compose up -d`.
 - The log says `failed to get history`. The Tautulli address or API key is wrong, or Tautulli is down.
 - The log says `stale-key detection unavailable`. Every pass logs it while the first step is on hold, and it is not a fault.
-- No pass reports a Plex problem. Every pass opens by asking your Plex server which server it is, so a wrong `PLEX_URL` or `PLEX_TOKEN` fails the pass and names Plex. The log says `Plex refused the identity read` when the address or the token is wrong, and `cannot reach Plex` when the server did not answer.
+- The log says `Plex refused the identity read`. Every pass opens by asking your Plex server which server it is, and that read was refused, which fails the pass. The `PLEX_URL` address or the `PLEX_TOKEN` is wrong.
+- The log says `cannot reach Plex`. The same identity read got no answer, so the pass fails. Plex is down, or the container cannot reach `PLEX_URL`.
 - The log says `another remap pass is already running`. A pass started while another one ran, and was refused. Start it again once the first one ends.
 
 ## Monitoring

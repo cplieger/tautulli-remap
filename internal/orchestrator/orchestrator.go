@@ -559,18 +559,21 @@ func withholdUnresolved(
 // rating key one resolves to. With no key resolved it returns the first error
 // a lookup reported, so the caller never reads "Plex refused to name the
 // show" as "no show matched": the library declines to choose between two
-// shows, and the title heuristics would then choose anyway.
+// shows, and the title heuristics would then choose anyway. A shutdown is not
+// a lookup error: it ends the walk and reports only what a live lookup already
+// reported, so a cut-off request is never read as a refusal by Plex.
 func (o *Orchestrator) resolveOneShow(ctx context.Context, episodeGUIDs []string) (string, error) {
 	var firstErr error
 	for _, guid := range episodeGUIDs {
-		if err := ctx.Err(); err != nil {
-			return "", err
+		if ctx.Err() != nil {
+			return "", firstErr
 		}
 		showKey, err := o.plex.ResolveEpisodeShow(ctx, guid)
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("episode GUID resolution failed", "guid", guid, "error", err)
+			if ctx.Err() != nil {
+				return "", firstErr
 			}
+			slog.Warn("episode GUID resolution failed", "guid", guid, "error", err)
 			if firstErr == nil {
 				firstErr = err
 			}
