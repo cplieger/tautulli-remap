@@ -29,6 +29,11 @@ import (
 
 type fakePlex struct{}
 
+// plexIdentity is the Plex identity answer (GET /) every pass reads.
+const plexIdentity = `{"MediaContainer":{"machineIdentifier":"test-machine","friendlyName":"Test Plex"}}`
+
+func (*fakePlex) Identity(_ context.Context) (string, error) { return "test-machine", nil }
+
 func (*fakePlex) LibrarySections(_ context.Context) ([]remap.Section, error) {
 	return []remap.Section{{Key: "1", Title: textsafe.NewUntrusted("Movies"), Type: "movie"}}, nil
 }
@@ -62,14 +67,16 @@ func TestNew(t *testing.T) {
 	}
 }
 
-func TestRun_DryRun_NoStale(t *testing.T) {
+// TestRun_EmptyHistorySucceeds pins that a pass over a history with no rows
+// has nothing to fix and has not failed.
+func TestRun_EmptyHistorySucceeds(t *testing.T) {
 	ft := &fakeTautulli{}
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true})
 	o.PaginationDelay = time.Millisecond
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
 	ok := o.Run(t.Context())
 	if !ok {
-		t.Error("expected success when all keys are valid")
+		t.Error("Run() = false, want true over an empty history (no entry to read is not a failure)")
 	}
 }
 
@@ -77,7 +84,7 @@ func TestRun_DryRun_NoStale(t *testing.T) {
 
 func testServer(t *testing.T, handler http.HandlerFunc) *config.Config {
 	t.Helper()
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewServer(withPlexIdentity(handler))
 	t.Cleanup(srv.Close)
 	return &config.Config{
 		TautulliURL:    srv.URL,
@@ -85,6 +92,19 @@ func testServer(t *testing.T, handler http.HandlerFunc) *config.Config {
 		PlexURL:        srv.URL,
 		PlexToken:      masked.NewSecret("test-token"),
 		DryRun:         true,
+	}
+}
+
+// withPlexIdentity answers the identity read every pass makes and hands every
+// other request to h, so a case's handler describes only the calls it is
+// about. A case that needs the identity read to fail serves it itself.
+func withPlexIdentity(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Write([]byte(plexIdentity))
+			return
+		}
+		h(w, r)
 	}
 }
 
@@ -720,6 +740,74 @@ func TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite(t *testing.T) {
 	}
 }
 
+// TestRun_PlexIdentityFailureFailsThePass pins the identity read that opens
+// every pass: the app refuses to start without a Plex token, so a pass that
+// could not reach Plex fails and names Plex rather than reporting a clean
+// verdict over a wrong address or a revoked token. A refused request and an
+// answer that is not Plex's send an operator to the credential and the
+// address; a server fault sends it to the server.
+func TestRun_PlexIdentityFailureFailsThePass(t *testing.T) {
+	cases := []struct {
+		name    string
+		respond http.HandlerFunc
+		wantLog string
+	}{
+		{
+			name:    "a refused token names the credential",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name:    "an answer that is not Plex names the address",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{}`)) },
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name:    "a server fault reports Plex unreachable",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotImplemented) },
+			wantLog: "cannot reach Plex",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureLogs(t)
+			var mu sync.Mutex
+			tautulliCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					tc.respond(w, r)
+					return
+				}
+				mu.Lock()
+				tautulliCalls++
+				mu.Unlock()
+				w.Write([]byte(`{"response":{"result":"success","data":{"recordsFiltered":0,"data":[]}}}`))
+			}))
+			t.Cleanup(srv.Close)
+			orch := newOrch(t, &config.Config{
+				TautulliURL:    srv.URL,
+				TautulliAPIKey: masked.NewSecret("test-key"),
+				PlexURL:        srv.URL,
+				PlexToken:      masked.NewSecret("test-token"),
+				DryRun:         true,
+			})
+
+			if orch.Run(t.Context()) {
+				t.Error("Run() = true, want false when Plex did not answer its identity read")
+			}
+			out := buf.String()
+			if !strings.Contains(out, tc.wantLog) {
+				t.Errorf("log must carry %q so an operator is sent to the right place; log:\n%s", tc.wantLog, out)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tautulliCalls != 0 {
+				t.Errorf("Tautulli calls = %d, want 0 (the identity read precedes step 1)", tautulliCalls)
+			}
+		})
+	}
+}
+
 // --- remapStale: steps 3 to 6, driven by a stale set ---
 
 // Plex fixtures for the remapStale tests: one movie library, holding either
@@ -908,6 +996,135 @@ func TestRemapStale_EmptyPlexIndexAborts(t *testing.T) {
 
 	if orch.remapStale(t.Context(), stale, len(stale)) {
 		t.Error("remapStale() = true, want false when the Plex library index is empty")
+	}
+}
+
+// staleMovies returns n stale movie entries and the Plex listing holding each
+// one's current item, so a pass has n matches to write.
+func staleMovies(n int) (map[string]remap.TautulliEntry, string) {
+	const row = `{"title":"Stale Movie %d","ratingKey":"%d","year":2020,"Guid":[{"id":%q}]}`
+	stale := make(map[string]remap.TautulliEntry, n)
+	rows := make([]string, 0, n)
+	for i := range n {
+		guid := fmt.Sprintf("imdb://tt%07d", i+1)
+		stale[strconv.Itoa(100+i)] = remap.TautulliEntry{
+			Title:     textsafe.NewUntrusted(fmt.Sprintf("Stale Movie %d", i)),
+			Year:      "2020",
+			MediaType: remap.Movie,
+			GUID:      guid,
+		}
+		rows = append(rows, fmt.Sprintf(row, i, 200+i, guid))
+	}
+	return stale, `{"MediaContainer":{"Metadata":[` + strings.Join(rows, ",") + `]}}`
+}
+
+// TestRemapStale_FailingPassReportsFailure pins the three tallies that fail a
+// pass with stale items to work on: a recently-added clear that failed after
+// an update landed, the consecutive-failure breaker tripping, and a pass
+// whose only update failed.
+func TestRemapStale_FailingPassReportsFailure(t *testing.T) {
+	cases := []struct {
+		name  string
+		items int
+		// ok decides one Tautulli command's answer by its attempt number;
+		// false answers Tautulli's own error verdict.
+		ok func(cmd string, attempt int) bool
+	}{
+		{
+			name:  "the recently-added clear failed",
+			items: 1,
+			ok:    func(cmd string, _ int) bool { return cmd != "delete_recently_added" },
+		},
+		{
+			name:  "the breaker tripped after an update landed",
+			items: maxConsecutiveFailures + 1,
+			ok: func(cmd string, attempt int) bool {
+				return cmd != "update_metadata_details" || attempt == 1
+			},
+		},
+		{
+			name:  "the only update failed",
+			items: 1,
+			ok:    func(cmd string, _ int) bool { return cmd != "update_metadata_details" },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stale, listing := staleMovies(tc.items)
+			var mu sync.Mutex
+			attempts := map[string]int{}
+			cfg := remapStaleServer(t, moviesSectionList, listing, func(w http.ResponseWriter, r *http.Request) {
+				cmd := r.URL.Query().Get("cmd")
+				mu.Lock()
+				attempts[cmd]++
+				attempt := attempts[cmd]
+				mu.Unlock()
+				if !tc.ok(cmd, attempt) {
+					w.Write([]byte(`{"response":{"result":"error","message":"no"}}`))
+					return
+				}
+				w.Write([]byte(`{"response":{"result":"success"}}`))
+			})
+			cfg.DryRun = false
+			orch := newOrch(t, cfg)
+
+			if orch.remapStale(t.Context(), stale, len(stale)) {
+				t.Error("remapStale() = true, want false: this pass did not finish the work it started")
+			}
+		})
+	}
+}
+
+// TestRemapStale_AmbiguousShowIsReportedUnmatched pins what the caller does
+// with the library's refusal to name a show: with one episode GUID answering
+// two shows, the stale show is reported unmatched and nothing is written,
+// rather than matched by its title, which is the guess the refusal declined.
+func TestRemapStale_AmbiguousShowIsReportedUnmatched(t *testing.T) {
+	buf := captureLogs(t)
+	var mu sync.Mutex
+	var cmds []string
+	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("cmd") != "":
+			mu.Lock()
+			cmds = append(cmds, r.URL.Query().Get("cmd"))
+			mu.Unlock()
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		case strings.HasSuffix(r.URL.Path, "/library/sections"):
+			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"TV","type":"show"}]}}`))
+		case strings.Contains(r.URL.Path, "/sections/1/all"):
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+				{"title":"Stale Show","ratingKey":"300","year":2019,
+				 "guid":"plex://show/new","Guid":[{"id":"tvdb://111"}]}
+			]}}`))
+		case r.URL.Path == "/library/all":
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+				{"grandparentRatingKey":"300"},{"grandparentRatingKey":"301"}]}}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	})
+	cfg.DryRun = false
+	cfg.FallbackTitleYear = true
+	orch := newOrch(t, cfg)
+	stale := map[string]remap.TautulliEntry{
+		"10": {
+			Title: textsafe.NewUntrusted("Stale Show"), Year: "2019", MediaType: remap.Show,
+			GUID: "tvdb://999", EpisodeGUIDs: []string{"plex://episode/ambiguous"},
+		},
+	}
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (a stale item left unmatched is not a failure)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(cmds, "update_metadata_details") {
+		t.Errorf("cmds = %v, want no update_metadata_details: the show was matched by title after Plex refused to name it", cmds)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `msg="no match"`) || !strings.Contains(out, "key=10") {
+		t.Errorf("the withheld show must be reported unmatched with its old key; log:\n%s", out)
 	}
 }
 
@@ -1411,7 +1628,7 @@ func TestResolveStaleShows(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	resolved := o.resolveStaleShows(t.Context(), stale)
+	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
 	if len(resolved) != 1 {
 		t.Fatalf("resolved = %v, want exactly {10:11}", resolved)
 	}
@@ -1420,6 +1637,34 @@ func TestResolveStaleShows(t *testing.T) {
 	}
 	if _, ok := resolved["40"]; ok {
 		t.Error("a resolution to the same (unchanged) key must not be recorded")
+	}
+	if len(unresolved) != 0 {
+		t.Errorf("unresolved = %v, want none (no lookup errored)", unresolved)
+	}
+}
+
+// TestResolveStaleShows_ErroredResolutionIsReportedUnresolved pins the error
+// arm: Plex refusing to name a show must reach the caller as a key to keep
+// away from the title heuristics, not as a show that matched nothing.
+func TestResolveStaleShows_ErroredResolutionIsReportedUnresolved(t *testing.T) {
+	stale := map[string]remap.TautulliEntry{
+		"10": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/ambiguous"}},
+		"20": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/hit"}},
+	}
+	fp := &resolveFakePlex{resolve: func(_ context.Context, guid string) (string, error) {
+		if guid == "plex://episode/hit" {
+			return "21", nil
+		}
+		return "", fmt.Errorf("episode GUID matches items under more than one show")
+	}}
+	o := New(fp, &fakeTautulli{}, &config.Config{})
+
+	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
+	if !slices.Equal(unresolved, []string{"10"}) {
+		t.Errorf("unresolved = %v, want [10] (its only GUID errored)", unresolved)
+	}
+	if resolved["20"] != "21" {
+		t.Errorf("resolved[20] = %q, want 21 (one show's error must not withhold another)", resolved["20"])
 	}
 }
 
@@ -1439,13 +1684,38 @@ func TestResolveOneShow_TriesUntilResolvedToleratingErrors(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	got := o.resolveOneShow(t.Context(),
+	got, err := o.resolveOneShow(t.Context(),
 		[]string{"plex://episode/err", "plex://episode/miss", "plex://episode/hit"})
+	if err != nil {
+		t.Fatalf("err = %v, want nil (a later GUID resolved, so no error decided the outcome)", err)
+	}
 	if got != "500" {
 		t.Errorf("resolveOneShow = %q, want 500", got)
 	}
 	if calls != 3 {
 		t.Errorf("resolve calls = %d, want 3 (each tried until the hit)", calls)
+	}
+}
+
+// TestResolveOneShow_ReportsTheErrorWhenNothingResolved pins the error the
+// caller acts on: with no GUID resolved, the first lookup error is returned
+// rather than the empty key a GUID matching nothing produces.
+func TestResolveOneShow_ReportsTheErrorWhenNothingResolved(t *testing.T) {
+	fp := &resolveFakePlex{resolve: func(_ context.Context, guid string) (string, error) {
+		if guid == "plex://episode/ambiguous" {
+			return "", fmt.Errorf("two shows")
+		}
+		return "", nil
+	}}
+	o := New(fp, &fakeTautulli{}, &config.Config{})
+
+	got, err := o.resolveOneShow(t.Context(),
+		[]string{"plex://episode/ambiguous", "plex://episode/miss"})
+	if err == nil {
+		t.Fatal("err = nil, want the lookup error: Plex refusing to name the show is not the same answer as no show matching")
+	}
+	if got != "" {
+		t.Errorf("resolveOneShow = %q, want empty", got)
 	}
 }
 

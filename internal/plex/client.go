@@ -8,6 +8,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -16,6 +17,12 @@ import (
 	"github.com/cplieger/plexapi/v3"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
+
+// ErrConfig wraps a Plex answer no retry can fix: a refused or missing token,
+// a path the server will not serve, or an answer carrying no Plex envelope,
+// which is what a wrong base URL or a non-Plex origin returns. A caller
+// reports the configured address and credential rather than a server fault.
+var ErrConfig = errors.New("plex refused the request or did not answer as Plex")
 
 // Client is the remap-facing Plex API client.
 type Client struct {
@@ -91,10 +98,25 @@ func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.Lib
 	return out, nil
 }
 
+// Identity returns the machine identifier of the Plex server that answered,
+// the one read whose answer names the server rather than describing content.
+// A refused token and an answer that is not Plex's wrap ErrConfig; any other
+// non-nil error means the server could not be reached.
+func (c *Client) Identity(ctx context.Context) (string, error) {
+	id, err := c.api.Identity(ctx)
+	if err != nil {
+		if plexapi.IsConfigError(err) || plexapi.IsUnknownAnswer(err) {
+			return "", fmt.Errorf("%w: %w", ErrConfig, err)
+		}
+		return "", fmt.Errorf("plex identity: %w", err)
+	}
+	return id.MachineIdentifier, nil
+}
+
 // ResolveEpisodeShow resolves a Plex episode GUID (plex://episode/<hash>)
 // to the rating key of the show that currently contains it. Returns ("", nil)
 // when the GUID matched nothing, or matched only rows carrying no show key.
-// An unusable GUID, matches disagreeing on their show, a show key that is not
+// An empty GUID, matches disagreeing on their show, a show key that is not
 // a canonical rating key, and a lookup that could not be completed are errors.
 func (c *Client) ResolveEpisodeShow(ctx context.Context, episodeGUID string) (string, error) {
 	show, err := c.api.ShowForEpisodeGUID(ctx, episodeGUID)

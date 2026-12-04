@@ -8,6 +8,8 @@ Plex gives every movie, show, season and episode an internal ID, its rating key.
 
 ## One pass, step by step
 
+Before step 1, tautulli-remap asks your Plex server which server it is. If Plex does not answer, or answers that the token is wrong, the pass fails there and names Plex in the log.
+
 1. It reads Tautulli's watch history for movies and TV episodes, 1,000 entries per request, half a second apart. Episodes are grouped under their show. If the history holds more entries than `MAX_HISTORY_RECORDS`, the pass stops here.
 2. It looks for history entries whose rating key points at an item Plex no longer holds. It finds none, and asks Plex nothing. An answer about one rating key cannot tell a deleted item from an item this Plex never held, because the answer names no server. A reverse proxy, or an address that reaches a different Plex, answers exactly like a Plex that lost the item. Acting on that answer rewrites correct history. Until a pass can walk a library from end to end, no entry is stale and the pass stops here, having changed nothing.
 3. It reads every movie and TV library in Plex to build its lookup tables. If one library's fetch fails, the pass stops, because a table missing those items could match an item to the wrong title.
@@ -45,6 +47,7 @@ A fixed item is no longer stale, so running a pass again is safe and changes not
 A pass fails in these cases:
 
 - another pass holds the run lock
+- Plex does not answer the identity read that opens the pass
 - Tautulli or Plex returns an error before matching
 - the backup fails
 - 10 updates fail in a row

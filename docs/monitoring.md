@@ -24,7 +24,7 @@ No alert rule reads the log. Search it by message when a pass fails. [Troublesho
 
 The app opens no port, so nothing outside the container can probe it.
 
-**What healthy means.** With `REMAP_INTERVAL` set to a duration, the container is healthy while passes succeed. It turns unhealthy after 3 failed passes in a row, or when no pass has succeeded for 3 intervals, which is 72 hours at `24h`. The second case covers a pass that hangs and a timer that stopped. The next good pass makes it healthy again. While step 2 is on hold, a pass contacts Plex for nothing, so an unreachable Plex or a wrong Plex token fails no pass and leaves the container healthy. Check `PLEX_URL` and `PLEX_TOKEN` by hand.
+**What healthy means.** With `REMAP_INTERVAL` set to a duration, the container is healthy while passes succeed. It turns unhealthy after 3 failed passes in a row, or when no pass has succeeded for 3 intervals, which is 72 hours at `24h`. The second case covers a pass that hangs and a timer that stopped. The next good pass makes it healthy again. Every pass opens by reading your Plex server's identity, so an unreachable Plex or a wrong Plex token fails the pass and counts toward the unhealthy threshold.
 
 With `REMAP_INTERVAL=off`, the container is healthy while it runs. A trigger never changes the container's health, whatever its result. A scheduler that stops firing is not something the container can see. [When a pass counts as failed](how-it-works.md#when-a-pass-counts-as-failed) lists the failures.
 

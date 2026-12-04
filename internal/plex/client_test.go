@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,6 +58,58 @@ func TestLibrarySections_ErrorPropagates(t *testing.T) {
 	if _, err := c.LibrarySections(t.Context()); err == nil {
 		t.Error("nil error on 401 — a degraded Plex must not read as an empty library")
 	}
+}
+
+// TestIdentity pins the adapter's split of a Plex identity failure: the
+// answers that say the address or the token is wrong carry ErrConfig, and a
+// server fault does not, because the two send an operator to different places.
+func TestIdentity(t *testing.T) {
+	t.Run("the machine identifier names the server that answered", func(t *testing.T) {
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"abc123","friendlyName":"Home"}}`))
+		})
+		got, err := c.Identity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "abc123" {
+			t.Errorf("Identity = %q, want abc123", got)
+		}
+	})
+	t.Run("a refused token is a configuration fault", func(t *testing.T) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+		_, err := c.Identity(t.Context())
+		if !errors.Is(err, ErrConfig) {
+			t.Errorf("err = %v, want ErrConfig: a 401 means the token is wrong, which no retry fixes", err)
+		}
+	})
+	t.Run("an answer carrying no Plex envelope is a configuration fault", func(t *testing.T) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
+		})
+		_, err := c.Identity(t.Context())
+		if !errors.Is(err, ErrConfig) {
+			t.Errorf("err = %v, want ErrConfig: an envelopeless 200 is what a wrong base URL answers", err)
+		}
+	})
+	t.Run("a server fault is not a configuration fault", func(t *testing.T) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotImplemented)
+		})
+		_, err := c.Identity(t.Context())
+		if err == nil {
+			t.Fatal("nil error on 501")
+		}
+		if errors.Is(err, ErrConfig) {
+			t.Errorf("err = %v, want no ErrConfig: a server fault is not a wrong address or token", err)
+		}
+	})
 }
 
 func TestLibraryAll(t *testing.T) {
@@ -129,6 +182,8 @@ func TestResolveEpisodeShow(t *testing.T) {
 			{"grandparentRatingKey":"42"},{"grandparentRatingKey":"43"}]}}`},
 		{name: "non-canonical show key is an error", wantErr: true, body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"42abc"}]}}`},
+		{name: "a row carrying no show key resolves to nothing", want: "", body: `{"MediaContainer":{"Metadata":[
+			{"title":"A movie row"}]}}`},
 		{name: "no matches", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
 	}
 	for _, tt := range tests {
@@ -149,7 +204,7 @@ func TestResolveEpisodeShow(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unusable guid is refused without a request", func(t *testing.T) {
+	t.Run("an empty guid is refused without a request", func(t *testing.T) {
 		c := newTestClient(t, func(http.ResponseWriter, *http.Request) {
 			t.Error("request sent for empty GUID")
 		})
