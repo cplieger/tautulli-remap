@@ -5,8 +5,10 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/go/scheduler/v2"
 	"github.com/cplieger/tautulli-remap/internal/config"
+	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 	"github.com/cplieger/tautulli-remap/internal/tautulli"
 	"golang.org/x/sync/errgroup"
@@ -66,7 +69,7 @@ const schedulerUnhealthyThreshold = 3
 // PlexClient defines the interface for Plex API interactions, shaped by
 // what the orchestrator needs.
 type PlexClient interface {
-	ItemExists(ctx context.Context, ratingKey string) (bool, error)
+	Identity(ctx context.Context) (string, error)
 	LibrarySections(ctx context.Context) ([]remap.Section, error)
 	LibraryAll(ctx context.Context, sectionKey string) ([]remap.LibItem, error)
 	ResolveEpisodeShow(ctx context.Context, episodeGUID string) (string, error)
@@ -127,13 +130,18 @@ func (o *Orchestrator) createBackup(ctx context.Context) bool {
 // job-exec trigger, and a manual `docker exec … trigger` all run Run in
 // potentially separate processes sharing /tmp; Ofelia's no-overlap covers
 // only its own job). A pass that finds the lock held refuses immediately,
-// before any Tautulli or Plex call, and reports failure.
+// before any Tautulli or Plex call, and reports failure. The identity read
+// that follows the lock is the pass's first call to either service.
 func (o *Orchestrator) Run(ctx context.Context) bool {
 	lock, ok := o.acquireRunLock()
 	if !ok {
 		return false
 	}
 	defer lock.Unlock()
+
+	if !o.plexReached(ctx) {
+		return false
+	}
 
 	// Step 1: Collect items from Tautulli history
 	slog.Info("step 1: collecting items from Tautulli history")
@@ -150,28 +158,45 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 	}
 
 	// Step 2: Find stale keys
-	slog.Info("step 2: checking keys against Plex")
-	stale, err := o.findStaleKeys(ctx, tautulliItems)
-	if err != nil {
-		if ctx.Err() != nil {
-			slog.Info("run cancelled during stale check", "cause", context.Cause(ctx))
-		} else {
-			slog.Error("aborting run: Plex returned errors during stale-key check", "error", err)
-		}
-		return false
-	}
+	stale := findStaleKeys(tautulliItems)
 	slog.Info("step 2 done", "stale", len(stale), "total", len(tautulliItems))
-	if ctx.Err() != nil {
-		slog.Info("run cancelled during stale check", "cause", context.Cause(ctx))
-		return false
-	}
 
 	if len(stale) == 0 {
-		slog.Info("all rating keys are valid, nothing to remap")
+		slog.Info("no stale rating keys to act on, nothing to remap")
 		logScanComplete(len(tautulliItems), 0, 0, 0, 0, 0, o.cfg.DryRun)
 		return true
 	}
 
+	return o.remapStale(ctx, stale, len(tautulliItems))
+}
+
+// plexReached reports whether Plex answered its identity read, the pass's
+// first call. The app refuses to start without a Plex token, so a pass that
+// asked Plex nothing would report a clean verdict over a wrong address or a
+// revoked token, and the deployment's only alert reads that verdict. A
+// refused request and an answer that is not Plex's name the credential and
+// the address, a server fault names neither.
+func (o *Orchestrator) plexReached(ctx context.Context) bool {
+	machineID, err := o.plex.Identity(ctx)
+	if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			slog.Info("Plex identity read interrupted by shutdown", "cause", context.Cause(ctx))
+		case errors.Is(err, plex.ErrConfig):
+			slog.Error("Plex refused the identity read; check PLEX_URL and PLEX_TOKEN", "error", err)
+		default:
+			slog.Error("cannot reach Plex", "error", err)
+		}
+		return false
+	}
+	slog.Info("Plex reached", "machine_identifier", machineID)
+	return true
+}
+
+// remapStale carries one pass's stale set through steps 3 to 6 (index, match,
+// backup, write, clear) and returns the pass verdict. historyCount is the
+// number of history entries the pass read, for the summary line.
+func (o *Orchestrator) remapStale(ctx context.Context, stale map[string]remap.TautulliEntry, historyCount int) bool {
 	// Step 3: Build Plex library index
 	idx, ok := o.buildIndex(ctx)
 	if !ok {
@@ -182,12 +207,14 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 	// exact and collision-free; the index heuristics below remain as
 	// fallbacks for movies and legacy shows.
 	slog.Info("step 3.5: resolving shows via episode GUID")
-	resolved := o.resolveStaleShows(ctx, stale)
+	resolved, unresolved := o.resolveStaleShows(ctx, stale)
 
 	// Step 4: Match stale items
 	slog.Info("step 4: matching stale items")
-	matched, unmatched := remap.MatchStaleItems(stale, resolved, idx,
+	toMatch, withheld := withholdUnresolved(stale, unresolved)
+	matched, unmatched := remap.MatchStaleItems(toMatch, resolved, idx,
 		remap.Fallbacks{TitleYear: o.cfg.FallbackTitleYear, TitleOnly: o.cfg.FallbackTitleOnly})
+	unmatched = append(unmatched, withheld...)
 
 	// Step 4.5: backup, deferred until at least one mapping is ready so a
 	// pass with nothing to mutate never spends one. It still precedes the
@@ -210,17 +237,27 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 	// Step 6: Clear recently added (see clearIfNeeded for the policy).
 	cleared := o.clearIfNeeded(ctx, updated, len(matched))
 
-	logScanComplete(len(tautulliItems), len(stale), len(matched), len(unmatched), updated, failed, o.cfg.DryRun)
+	logScanComplete(historyCount, len(stale), len(matched), len(unmatched), updated, failed, o.cfg.DryRun)
 
-	// Success when nothing failed, or when at least one update landed: a
-	// partial remap still made progress and must not flap the health verdict.
-	// Deliberately NOT strict-on-failures: per-item failures are usually
-	// transient, and failing 499-of-500 would mark the run failed nightly on
-	// near-success; a genuinely poisoned item surfaces once it becomes the
-	// pass's only work (failed>0, updated==0). A tripped circuit breaker
-	// (aborted) always fails the run. A failed recently-added clear also fails
-	// it, and the next pass retries while stale entries remain.
-	return !aborted && cleared && (failed == 0 || updated > 0)
+	return passOutcome{updated: updated, failed: failed, aborted: aborted, cleared: cleared}.succeeded()
+}
+
+// passOutcome is one pass's write tally, as its verdict reads it.
+type passOutcome struct {
+	updated int
+	failed  int
+	aborted bool
+	cleared bool
+}
+
+// succeeded reports whether the pass counts as a success. Nothing failed, or
+// at least one update landed: a partial remap made progress and must not flap
+// the health verdict, and failing a pass of 499 updates and one failure every
+// night is worse than reporting the poisoned item once it becomes a pass's
+// only work. A tripped circuit breaker or a failed recently-added clear
+// always fails the pass.
+func (p passOutcome) succeeded() bool {
+	return !p.aborted && p.cleared && (p.failed == 0 || p.updated > 0)
 }
 
 // acquireRunLock takes the cross-process run lock. ok=false (with the reason
@@ -433,54 +470,28 @@ func addHistoryPage(page *tautulli.HistoryPage, items map[string]remap.TautulliE
 	return captured
 }
 
-// findStaleKeys checks each item in the Tautulli history map against the Plex
-// API and returns only the entries whose rating keys no longer exist in Plex.
-// A non-nil error means at least one Plex check failed in a way that could
-// not be resolved (a real outage, not a 404); the first such error cancels
-// the remaining checks. The (possibly partial) stale map is returned
-// alongside the error for diagnostics but must not be trusted.
-func (o *Orchestrator) findStaleKeys(ctx context.Context, items map[string]remap.TautulliEntry) (map[string]remap.TautulliEntry, error) {
-	var mu sync.Mutex
-	stale := map[string]remap.TautulliEntry{}
-
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(plexParallelism)
-
-	for key, item := range items {
-		g.Go(func() error {
-			if gctx.Err() != nil {
-				return nil
-			}
-			exists, err := o.plex.ItemExists(gctx, key)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				mu.Lock()
-				stale[key] = item
-				mu.Unlock()
-			}
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		return stale, err
-	}
-
-	slog.Info("stale key check complete", "checked", len(items), "stale", len(stale))
-	return stale, nil
+// findStaleKeys returns no entries, and asks Plex nothing: no by-key answer
+// names the server that produced it, so a 404 from a proxy or a wrong base
+// URL is indistinguishable from a deleted item, and plexapi v3.1.0-dev.1
+// withdrew the existence call for that reason. A key leaves a library only
+// through a complete section walk; acting on anything weaker rewrites live
+// Tautulli history in applyMatched. The walk signal is the input this step
+// waits for.
+func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.TautulliEntry {
+	slog.Warn("stale-key detection unavailable: no Plex answer witnesses an absent key, so no item is remapped this pass",
+		"history_items", len(items))
+	return map[string]remap.TautulliEntry{}
 }
 
 // resolveStaleShows resolves stale Show entries to their current Plex rating
 // key through one of their retained episode GUIDs. Movies and shows without
-// episode GUIDs are skipped. Resolution is best-effort: a lookup error for
-// one show falls through to the index-based fallbacks rather than aborting
-// the run; a genuine Plex outage is already caught by the stale-key check and
-// the index build.
-func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) map[string]string {
+// episode GUIDs are skipped. It also returns the stale keys whose resolution
+// errored: Plex would not name their show, so the caller must keep them away
+// from the title heuristics. A genuine Plex outage is already caught by the
+// index build.
+func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) (resolved map[string]string, unresolved []string) {
 	var mu sync.Mutex
-	resolved := map[string]string{}
+	resolved = map[string]string{}
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(plexParallelism)
@@ -493,11 +504,14 @@ func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]r
 			if gctx.Err() != nil {
 				return nil
 			}
-			newKey := o.resolveOneShow(gctx, item.EpisodeGUIDs)
-			if newKey != "" && newKey != oldKey {
-				mu.Lock()
+			newKey, err := o.resolveOneShow(gctx, item.EpisodeGUIDs)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				unresolved = append(unresolved, oldKey)
+			case newKey != "" && newKey != oldKey:
 				resolved[oldKey] = newKey
-				mu.Unlock()
 			}
 			return nil
 		})
@@ -507,28 +521,69 @@ func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]r
 	if len(resolved) > 0 {
 		slog.Info("resolved shows via episode GUID", "count", len(resolved))
 	}
-	return resolved
+	if len(unresolved) > 0 {
+		slog.Warn("Plex would not name the show behind these stale keys; leaving them unmatched rather than matching them by title",
+			"count", len(unresolved))
+	}
+	return resolved, unresolved
+}
+
+// withholdUnresolved splits stale into the entries the matcher may decide and
+// the unresolved ones reported unmatched. Plex refused to name their show, so
+// the title-and-year and title-only fallbacks would pick one by title, which
+// is the guess the resolution declined to make.
+func withholdUnresolved(
+	stale map[string]remap.TautulliEntry,
+	unresolved []string,
+) (map[string]remap.TautulliEntry, []remap.UnmatchResult) {
+	if len(unresolved) == 0 {
+		return stale, nil
+	}
+	toMatch := make(map[string]remap.TautulliEntry, len(stale)-len(unresolved))
+	for key, item := range stale {
+		if !slices.Contains(unresolved, key) {
+			toMatch[key] = item
+		}
+	}
+	withheld := make([]remap.UnmatchResult, 0, len(unresolved))
+	for _, key := range unresolved {
+		item := stale[key]
+		withheld = append(withheld, remap.UnmatchResult{
+			Title: item.Title, Year: item.Year, OldKey: key, MediaType: item.MediaType,
+		})
+	}
+	return toMatch, withheld
 }
 
 // resolveOneShow tries each episode GUID in turn and returns the first show
-// rating key it resolves to, or "" if none resolve.
-func (o *Orchestrator) resolveOneShow(ctx context.Context, episodeGUIDs []string) string {
+// rating key one resolves to. With no key resolved it returns the first error
+// a lookup reported, so the caller never reads "Plex refused to name the
+// show" as "no show matched": the library declines to choose between two
+// shows, and the title heuristics would then choose anyway. A shutdown is not
+// a lookup error: it ends the walk and reports only what a live lookup already
+// reported, so a cut-off request is never read as a refusal by Plex.
+func (o *Orchestrator) resolveOneShow(ctx context.Context, episodeGUIDs []string) (string, error) {
+	var firstErr error
 	for _, guid := range episodeGUIDs {
 		if ctx.Err() != nil {
-			return ""
+			return "", firstErr
 		}
 		showKey, err := o.plex.ResolveEpisodeShow(ctx, guid)
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("episode GUID resolution failed", "guid", guid, "error", err)
+			if ctx.Err() != nil {
+				return "", firstErr
+			}
+			slog.Warn("episode GUID resolution failed", "guid", guid, "error", err)
+			if firstErr == nil {
+				firstErr = err
 			}
 			continue
 		}
 		if showKey != "" {
-			return showKey
+			return showKey, nil
 		}
 	}
-	return ""
+	return "", firstErr
 }
 
 // applyRemappings updates Tautulli metadata for each matched item and logs

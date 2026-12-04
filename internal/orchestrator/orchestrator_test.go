@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,11 @@ import (
 
 type fakePlex struct{}
 
-func (*fakePlex) ItemExists(_ context.Context, _ string) (bool, error) { return true, nil }
+// plexIdentity is the Plex identity answer (GET /) every pass reads.
+const plexIdentity = `{"MediaContainer":{"machineIdentifier":"test-machine","friendlyName":"Test Plex"}}`
+
+func (*fakePlex) Identity(_ context.Context) (string, error) { return "test-machine", nil }
+
 func (*fakePlex) LibrarySections(_ context.Context) ([]remap.Section, error) {
 	return []remap.Section{{Key: "1", Title: textsafe.NewUntrusted("Movies"), Type: "movie"}}, nil
 }
@@ -62,14 +67,16 @@ func TestNew(t *testing.T) {
 	}
 }
 
-func TestRun_DryRun_NoStale(t *testing.T) {
+// TestRun_EmptyHistorySucceeds pins that a pass over a history with no rows
+// has nothing to fix and has not failed.
+func TestRun_EmptyHistorySucceeds(t *testing.T) {
 	ft := &fakeTautulli{}
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true})
 	o.PaginationDelay = time.Millisecond
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
 	ok := o.Run(t.Context())
 	if !ok {
-		t.Error("expected success when all keys are valid")
+		t.Error("Run() = false, want true over an empty history (no entry to read is not a failure)")
 	}
 }
 
@@ -77,7 +84,7 @@ func TestRun_DryRun_NoStale(t *testing.T) {
 
 func testServer(t *testing.T, handler http.HandlerFunc) *config.Config {
 	t.Helper()
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewServer(withPlexIdentity(handler))
 	t.Cleanup(srv.Close)
 	return &config.Config{
 		TautulliURL:    srv.URL,
@@ -85,6 +92,19 @@ func testServer(t *testing.T, handler http.HandlerFunc) *config.Config {
 		PlexURL:        srv.URL,
 		PlexToken:      masked.NewSecret("test-token"),
 		DryRun:         true,
+	}
+}
+
+// withPlexIdentity answers the identity read every pass makes and hands every
+// other request to h, so a case's handler describes only the calls it is
+// about. A case that needs the identity read to fail serves it itself.
+func withPlexIdentity(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Write([]byte(plexIdentity))
+			return
+		}
+		h(w, r)
 	}
 }
 
@@ -321,77 +341,26 @@ func TestCollectTautulliItems_CancelDuringPagination(t *testing.T) {
 	}
 }
 
-func TestFindStaleKeys_IdentifiesStaleAndValid(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/library/metadata/42") {
-			w.WriteHeader(http.StatusOK)
-		} else {
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	orch := newOrch(t, cfg)
+// TestFindStaleKeys_ClaimsNoAbsence pins the missing stale signal: no by-key
+// Plex answer witnesses an absent item, so every history key stays off the
+// remap path until a complete section walk can answer for it. The warning is
+// the only sign an operator gets that the step is inert, so it is pinned here
+// too (docs/monitoring.md documents the line).
+func TestFindStaleKeys_ClaimsNoAbsence(t *testing.T) {
+	buf := captureLogs(t)
 	items := map[string]remap.TautulliEntry{
-		"42":  {Title: textsafe.NewUntrusted("Valid"), MediaType: remap.Movie},
-		"999": {Title: textsafe.NewUntrusted("Stale"), MediaType: remap.Movie},
+		"42":  {Title: textsafe.NewUntrusted("Still held"), MediaType: remap.Movie},
+		"999": {Title: textsafe.NewUntrusted("Answered 404"), MediaType: remap.Movie},
 	}
-	stale, err := orch.findStaleKeys(t.Context(), items)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if stale := findStaleKeys(items); len(stale) != 0 {
+		t.Errorf("findStaleKeys = %v, want none (no by-key answer proves an item is gone)", stale)
 	}
-	if len(stale) != 1 {
-		t.Fatalf("expected 1 stale, got %d", len(stale))
+	out := buf.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "stale-key detection unavailable") {
+		t.Errorf("every pass must log the stale-key detection unavailable warning at WARN; got log:\n%s", out)
 	}
-	if _, ok := stale["999"]; !ok {
-		t.Error("expected key 999 to be stale")
-	}
-}
-
-func TestFindStaleKeys_AllValid(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	orch := newOrch(t, cfg)
-	items := map[string]remap.TautulliEntry{
-		"1": {Title: textsafe.NewUntrusted("A"), MediaType: remap.Movie},
-	}
-	stale, err := orch.findStaleKeys(t.Context(), items)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(stale) != 0 {
-		t.Errorf("expected 0 stale, got %d", len(stale))
-	}
-}
-
-func TestFindStaleKeys_CancelledContext(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	orch := newOrch(t, cfg)
-	items := map[string]remap.TautulliEntry{
-		"1": {Title: textsafe.NewUntrusted("A"), MediaType: remap.Movie},
-	}
-	_, _ = orch.findStaleKeys(ctx, items)
-}
-
-func TestFindStaleKeys_ProgressLogBoundary(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	orch := newOrch(t, cfg)
-	items := map[string]remap.TautulliEntry{}
-	for i := 1; i <= 250; i++ {
-		k := strconv.Itoa(i)
-		items[k] = remap.TautulliEntry{Title: textsafe.NewUntrusted("M"), MediaType: remap.Movie}
-	}
-	stale, err := orch.findStaleKeys(t.Context(), items)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(stale) != 250 {
-		t.Errorf("expected 250 stale, got %d", len(stale))
+	if !strings.Contains(out, fmt.Sprintf("history_items=%d", len(items))) {
+		t.Errorf("the warning must carry history_items=%d; got log:\n%s", len(items), out)
 	}
 }
 
@@ -709,43 +678,36 @@ func TestClearRecentlyAdded_HTTPError(t *testing.T) {
 	}
 }
 
-func TestRun_AllKeysValid(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Query().Get("cmd") == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":42,"title":"Movie","year":2020,"media_type":"movie","guid":""}]
-			}}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.WriteHeader(http.StatusOK)
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	if !orch.Run(t.Context()) {
-		t.Error("expected true when all keys are valid")
-	}
-}
-
-func TestRun_StaleKeysTriggerRemap(t *testing.T) {
-	remapCalled := false
+// TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite pins the rule this port
+// installs: Plex answering 404 for a history key is no evidence the item is
+// gone, because a proxy or a wrong base URL answers a by-key read the same
+// way. The pass asks Plex nothing by key, writes nothing to Tautulli, and
+// still reports success. The Plex section, listing and 404 arms are served so
+// the test goes red if a pass ever puts a key on the remap path again.
+func TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite(t *testing.T) {
+	var mu sync.Mutex
+	var cmds []string
+	var byKeyReads int
 	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		cmd := r.URL.Query().Get("cmd")
+		mu.Lock()
+		if cmd != "" {
+			cmds = append(cmds, cmd)
+		}
+		if strings.Contains(r.URL.Path, "/library/metadata/") {
+			byKeyReads++
+		}
+		mu.Unlock()
 		switch {
 		case cmd == "get_history":
 			w.Write([]byte(`{"response":{"result":"success","data":{
 				"recordsFiltered":1,
 				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
 			}}}`))
-		case cmd == "update_metadata_details":
-			remapCalled = true
+		case cmd != "":
 			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case cmd == "delete_recently_added" || cmd == "backup_db":
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
+		case strings.Contains(r.URL.Path, "/library/metadata/"):
+			w.Header().Set("X-Plex-Protocol", "1.0")
 			w.WriteHeader(http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/library/sections"):
 			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
@@ -761,10 +723,408 @@ func TestRun_StaleKeysTriggerRemap(t *testing.T) {
 	cfg.DryRun = false
 	orch := newOrch(t, cfg)
 	if !orch.Run(t.Context()) {
-		t.Error("expected true on successful remap")
+		t.Fatal("Run() = false, want true (a pass with no absence signal has nothing to fix and has not failed)")
 	}
-	if !remapCalled {
-		t.Error("expected update_metadata_details to be called")
+	mu.Lock()
+	defer mu.Unlock()
+	if byKeyReads != 0 {
+		t.Errorf("by-key Plex reads = %d, want 0: a by-key answer cannot witness an absent item, so the pass must not ask", byKeyReads)
+	}
+	for _, c := range cmds {
+		if c == "update_metadata_details" {
+			t.Error("update_metadata_details called: a Plex 404 rewrote live Tautulli history")
+		}
+		if c == "backup_db" {
+			t.Error("backup_db called: a pass with no mapping to apply must not spend a backup")
+		}
+	}
+}
+
+// TestRun_PlexIdentityFailureFailsThePass pins the identity read that opens
+// every pass: the app refuses to start without a Plex token, so a pass that
+// could not reach Plex fails and names Plex rather than reporting a clean
+// verdict over a wrong address or a revoked token. A refused request and an
+// answer that is not Plex's send an operator to the credential and the
+// address; a server fault sends it to the server.
+func TestRun_PlexIdentityFailureFailsThePass(t *testing.T) {
+	cases := []struct {
+		name    string
+		respond http.HandlerFunc
+		wantLog string
+	}{
+		{
+			name:    "a refused token names the credential",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name:    "an answer that is not Plex names the address",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{}`)) },
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name:    "a server fault reports Plex unreachable",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotImplemented) },
+			wantLog: "cannot reach Plex",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureLogs(t)
+			var mu sync.Mutex
+			tautulliCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					tc.respond(w, r)
+					return
+				}
+				mu.Lock()
+				tautulliCalls++
+				mu.Unlock()
+				w.Write([]byte(`{"response":{"result":"success","data":{"recordsFiltered":0,"data":[]}}}`))
+			}))
+			t.Cleanup(srv.Close)
+			orch := newOrch(t, &config.Config{
+				TautulliURL:    srv.URL,
+				TautulliAPIKey: masked.NewSecret("test-key"),
+				PlexURL:        srv.URL,
+				PlexToken:      masked.NewSecret("test-token"),
+				DryRun:         true,
+			})
+
+			if orch.Run(t.Context()) {
+				t.Error("Run() = true, want false when Plex did not answer its identity read")
+			}
+			out := buf.String()
+			if !strings.Contains(out, tc.wantLog) {
+				t.Errorf("log must carry %q so an operator is sent to the right place; log:\n%s", tc.wantLog, out)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tautulliCalls != 0 {
+				t.Errorf("Tautulli calls = %d, want 0 (the identity read precedes step 1)", tautulliCalls)
+			}
+		})
+	}
+}
+
+// --- remapStale: steps 3 to 6, driven by a stale set ---
+
+// Plex fixtures for the remapStale tests: one movie library, holding either
+// the item staleMovie matches by metadata ID or an unrelated one.
+const (
+	moviesSectionList = `{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`
+	noSectionList     = `{"MediaContainer":{"Directory":[]}}`
+	matchingMovieRow  = `{"MediaContainer":{"Metadata":[
+		{"title":"Stale Movie","ratingKey":"200","year":2020,
+		 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
+	]}}`
+	otherMovieRow = `{"MediaContainer":{"Metadata":[
+		{"title":"Entirely Different","ratingKey":"200","year":1999,
+		 "guid":"plex://movie/y","Guid":[{"id":"imdb://tt9999999"}]}
+	]}}`
+)
+
+// staleMovie is the stale set these tests hand to remapStale directly, since
+// step 2 witnesses no absence and reaches it with nothing (findStaleKeys).
+func staleMovie() map[string]remap.TautulliEntry {
+	return map[string]remap.TautulliEntry{
+		"100": {Title: textsafe.NewUntrusted("Stale Movie"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt1111111"},
+	}
+}
+
+// remapStaleServer serves the given Plex section list and item listing, and
+// hands every Tautulli command to cmds.
+func remapStaleServer(t *testing.T, sections, items string, cmds http.HandlerFunc) *config.Config {
+	t.Helper()
+	return testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("cmd") != "":
+			cmds(w, r)
+		case strings.HasSuffix(r.URL.Path, "/library/sections"):
+			w.Write([]byte(sections))
+		case strings.Contains(r.URL.Path, "/sections/1/all"):
+			w.Write([]byte(items))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	})
+}
+
+// TestRemapStale_MatchedItemIsRemapped pins the write path and its order: a
+// matched item is written to Tautulli, the backup precedes that first write
+// because it is the only way back, and a pass whose updates all landed
+// reports success.
+func TestRemapStale_MatchedItemIsRemapped(t *testing.T) {
+	var mu sync.Mutex
+	var cmds []string
+	cfg := remapStaleServer(t, moviesSectionList, matchingMovieRow, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cmds = append(cmds, r.URL.Query().Get("cmd"))
+		mu.Unlock()
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = false
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (the one update landed and none failed)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(cmds, "update_metadata_details") {
+		t.Errorf("cmds = %v, want update_metadata_details for the matched item", cmds)
+	}
+	if i := slices.Index(cmds, "backup_db"); i != 0 {
+		t.Errorf("backup_db at index %d of %v, want 0: the recovery point must exist before the first write", i, cmds)
+	}
+}
+
+// TestRemapStale_ShutdownDuringRemapReturnsFalse pins the post-apply guard: a
+// shutdown interrupts an update without counting it as a failure, so a pass
+// cancelled mid-remap would otherwise read as a clean one.
+func TestRemapStale_ShutdownDuringRemapReturnsFalse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	o := New(&fakePlex{}, &shutdownOnUpdateTautulli{cancel: cancel}, &config.Config{DryRun: false})
+	stale := map[string]remap.TautulliEntry{
+		"100": {Title: textsafe.NewUntrusted("Test"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt0001"},
+	}
+
+	if o.remapStale(ctx, stale, len(stale)) {
+		t.Error("remapStale() = true, want false when a shutdown cancelled the pass during the remap phase")
+	}
+}
+
+// TestRemapStale_BackupFailureAborts pins two contracts of the live backup.
+// backup_db is sent once, because Tautulli writes another full copy for every
+// request and nothing prunes them, and Tautulli's own error verdict means no
+// backup was written. Either way the pass aborts before any write.
+func TestRemapStale_BackupFailureAborts(t *testing.T) {
+	cases := []struct {
+		name   string
+		backup func(w http.ResponseWriter, attempt int)
+	}{
+		{"server error is not retried", func(w http.ResponseWriter, attempt int) {
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		}},
+		{"error result counts as no backup", func(w http.ResponseWriter, _ int) {
+			w.Write([]byte(`{"response":{"result":"error","message":"Failed to create backup."}}`))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			callCounts := map[string]int{}
+			cfg := remapStaleServer(t, moviesSectionList, matchingMovieRow, func(w http.ResponseWriter, r *http.Request) {
+				cmd := r.URL.Query().Get("cmd")
+				mu.Lock()
+				callCounts[cmd]++
+				attempt := callCounts[cmd]
+				mu.Unlock()
+				if cmd == "backup_db" {
+					tc.backup(w, attempt)
+					return
+				}
+				w.Write([]byte(`{"response":{"result":"success"}}`))
+			})
+			cfg.DryRun = false
+			orch := newOrch(t, cfg)
+			stale := staleMovie()
+
+			if orch.remapStale(t.Context(), stale, len(stale)) {
+				t.Error("remapStale() = true, want false when backup_db failed in live mode (no recovery point)")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if callCounts["backup_db"] != 1 {
+				t.Errorf("backup_db sent %d times, want 1 (each request writes another backup file)", callCounts["backup_db"])
+			}
+			if callCounts["update_metadata_details"] != 0 {
+				t.Errorf("update_metadata_details sent %d times after a failed backup, want 0", callCounts["update_metadata_details"])
+			}
+			if callCounts["delete_recently_added"] != 0 {
+				t.Errorf("delete_recently_added sent %d times after a failed backup, want 0", callCounts["delete_recently_added"])
+			}
+		})
+	}
+}
+
+// TestRemapStale_UnmatchedSkipsBackup pins the deferred backup: a stale item
+// no method matched leaves nothing to write, so the pass spends no backup and
+// still counts as a success.
+func TestRemapStale_UnmatchedSkipsBackup(t *testing.T) {
+	var mu sync.Mutex
+	backupCalled := false
+	cfg := remapStaleServer(t, moviesSectionList, otherMovieRow, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cmd") == "backup_db" {
+			mu.Lock()
+			backupCalled = true
+			mu.Unlock()
+		}
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = false
+	cfg.FallbackTitleYear = true
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (an unmatched stale item is not a failure)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if backupCalled {
+		t.Error("backup_db called with zero mappings ready; the gate must skip it")
+	}
+}
+
+// TestRemapStale_EmptyPlexIndexAborts pins the index guard: an index holding
+// nothing cannot match, and matching against it would read as a library that
+// lost every item.
+func TestRemapStale_EmptyPlexIndexAborts(t *testing.T) {
+	cfg := remapStaleServer(t, noSectionList, matchingMovieRow, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"response":{"result":"success"}}`))
+	})
+	cfg.DryRun = true
+	orch := newOrch(t, cfg)
+	stale := staleMovie()
+
+	if orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Error("remapStale() = true, want false when the Plex library index is empty")
+	}
+}
+
+// staleMovies returns n stale movie entries and the Plex listing holding each
+// one's current item, so a pass has n matches to write.
+func staleMovies(n int) (map[string]remap.TautulliEntry, string) {
+	const row = `{"title":"Stale Movie %d","ratingKey":"%d","year":2020,"Guid":[{"id":%q}]}`
+	stale := make(map[string]remap.TautulliEntry, n)
+	rows := make([]string, 0, n)
+	for i := range n {
+		guid := fmt.Sprintf("imdb://tt%07d", i+1)
+		stale[strconv.Itoa(100+i)] = remap.TautulliEntry{
+			Title:     textsafe.NewUntrusted(fmt.Sprintf("Stale Movie %d", i)),
+			Year:      "2020",
+			MediaType: remap.Movie,
+			GUID:      guid,
+		}
+		rows = append(rows, fmt.Sprintf(row, i, 200+i, guid))
+	}
+	return stale, `{"MediaContainer":{"Metadata":[` + strings.Join(rows, ",") + `]}}`
+}
+
+// TestRemapStale_FailingPassReportsFailure pins the three tallies that fail a
+// pass with stale items to work on: a recently-added clear that failed after
+// an update landed, the consecutive-failure breaker tripping, and a pass
+// whose only update failed.
+func TestRemapStale_FailingPassReportsFailure(t *testing.T) {
+	cases := []struct {
+		name  string
+		items int
+		// ok decides one Tautulli command's answer by its attempt number;
+		// false answers Tautulli's own error verdict.
+		ok func(cmd string, attempt int) bool
+	}{
+		{
+			name:  "the recently-added clear failed",
+			items: 1,
+			ok:    func(cmd string, _ int) bool { return cmd != "delete_recently_added" },
+		},
+		{
+			name:  "the breaker tripped after an update landed",
+			items: maxConsecutiveFailures + 1,
+			ok: func(cmd string, attempt int) bool {
+				return cmd != "update_metadata_details" || attempt == 1
+			},
+		},
+		{
+			name:  "the only update failed",
+			items: 1,
+			ok:    func(cmd string, _ int) bool { return cmd != "update_metadata_details" },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stale, listing := staleMovies(tc.items)
+			var mu sync.Mutex
+			attempts := map[string]int{}
+			cfg := remapStaleServer(t, moviesSectionList, listing, func(w http.ResponseWriter, r *http.Request) {
+				cmd := r.URL.Query().Get("cmd")
+				mu.Lock()
+				attempts[cmd]++
+				attempt := attempts[cmd]
+				mu.Unlock()
+				if !tc.ok(cmd, attempt) {
+					w.Write([]byte(`{"response":{"result":"error","message":"no"}}`))
+					return
+				}
+				w.Write([]byte(`{"response":{"result":"success"}}`))
+			})
+			cfg.DryRun = false
+			orch := newOrch(t, cfg)
+
+			if orch.remapStale(t.Context(), stale, len(stale)) {
+				t.Error("remapStale() = true, want false: this pass did not finish the work it started")
+			}
+		})
+	}
+}
+
+// TestRemapStale_AmbiguousShowIsReportedUnmatched pins what the caller does
+// with the library's refusal to name a show: with one episode GUID answering
+// two shows, the stale show is reported unmatched and nothing is written,
+// rather than matched by its title, which is the guess the refusal declined.
+func TestRemapStale_AmbiguousShowIsReportedUnmatched(t *testing.T) {
+	buf := captureLogs(t)
+	var mu sync.Mutex
+	var cmds []string
+	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("cmd") != "":
+			mu.Lock()
+			cmds = append(cmds, r.URL.Query().Get("cmd"))
+			mu.Unlock()
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		case strings.HasSuffix(r.URL.Path, "/library/sections"):
+			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"TV","type":"show"}]}}`))
+		case strings.Contains(r.URL.Path, "/sections/1/all"):
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+				{"title":"Stale Show","ratingKey":"300","year":2019,
+				 "guid":"plex://show/new","Guid":[{"id":"tvdb://111"}]}
+			]}}`))
+		case r.URL.Path == "/library/all":
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+				{"grandparentRatingKey":"300"},{"grandparentRatingKey":"301"}]}}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	})
+	cfg.DryRun = false
+	cfg.FallbackTitleYear = true
+	orch := newOrch(t, cfg)
+	stale := map[string]remap.TautulliEntry{
+		"10": {
+			Title: textsafe.NewUntrusted("Stale Show"), Year: "2019", MediaType: remap.Show,
+			GUID: "tvdb://999", EpisodeGUIDs: []string{"plex://episode/ambiguous"},
+		},
+	}
+
+	if !orch.remapStale(t.Context(), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (a stale item left unmatched is not a failure)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(cmds, "update_metadata_details") {
+		t.Errorf("cmds = %v, want no update_metadata_details: the show was matched by title after Plex refused to name it", cmds)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `msg="no match"`) || !strings.Contains(out, "key=10") {
+		t.Errorf("the withheld show must be reported unmatched with its old key; log:\n%s", out)
 	}
 }
 
@@ -800,64 +1160,66 @@ func TestRun_DryRunSkipsBackup(t *testing.T) {
 	}
 }
 
-// TestRun_NonDryRunCallsBackup pins the deferred-backup contract: a live run
-// with a mapping ready backs up before the first write.
-func TestRun_NonDryRunCallsBackup(t *testing.T) {
-	var mu sync.Mutex
-	var cmds []string
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		if cmd != "" {
-			mu.Lock()
-			cmds = append(cmds, cmd)
-			mu.Unlock()
-		}
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case cmd == "backup_db" || cmd == "update_metadata_details" || cmd == "delete_recently_added":
+// TestCreateBackup pins the recovery-point contract: a live pass asks
+// Tautulli for exactly one backup, because every request writes another full
+// copy that nothing prunes, and Tautulli's own error verdict means no backup
+// was written, so the caller must not write either.
+func TestCreateBackup(t *testing.T) {
+	cases := []struct {
+		name    string
+		respond func(w http.ResponseWriter, attempt int)
+		want    bool
+	}{
+		{name: "backup written", want: true, respond: func(w http.ResponseWriter, _ int) {
 			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
+		}},
+		{name: "server error is not retried", respond: func(w http.ResponseWriter, attempt int) {
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		}},
+		{name: "error result counts as no backup", respond: func(w http.ResponseWriter, _ int) {
+			w.Write([]byte(`{"response":{"result":"error","message":"Failed to create backup."}}`))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			attempts := 0
+			cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if cmd := r.URL.Query().Get("cmd"); cmd != "backup_db" {
+					t.Errorf("unexpected cmd: %s", cmd)
+					return
+				}
+				mu.Lock()
+				attempts++
+				attempt := attempts
+				mu.Unlock()
+				tc.respond(w, attempt)
+			})
+			cfg.DryRun = false
+			orch := newOrch(t, cfg)
+			if got := orch.createBackup(t.Context()); got != tc.want {
+				t.Errorf("createBackup() = %v, want %v", got, tc.want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if attempts != 1 {
+				t.Errorf("backup_db sent %d times, want 1 (each request writes another backup file)", attempts)
+			}
+		})
+	}
+	t.Run("dry run spends none", func(t *testing.T) {
+		cfg := testServer(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("dry run reached Tautulli")
+		})
+		cfg.DryRun = true
+		if !newOrch(t, cfg).createBackup(t.Context()) {
+			t.Error("createBackup() = false in dry run, want true (nothing to fail)")
 		}
 	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if !orch.Run(t.Context()) {
-		t.Fatal("Run() = false, want true")
-	}
-	backupAt, updateAt := -1, -1
-	mu.Lock()
-	for i, c := range cmds {
-		if c == "backup_db" && backupAt < 0 {
-			backupAt = i
-		}
-		if c == "update_metadata_details" && updateAt < 0 {
-			updateAt = i
-		}
-	}
-	mu.Unlock()
-	if backupAt < 0 {
-		t.Fatal("backup_db not called on a live run with a mapping to apply")
-	}
-	if updateAt < 0 {
-		t.Fatal("update_metadata_details not called")
-	}
-	if backupAt > updateAt {
-		t.Errorf("backup_db called at index %d AFTER update_metadata_details at %d; backup must precede the first write", backupAt, updateAt)
-	}
 }
 
 // TestRun_LiveNoWorkSkipsBackup pins the other half of the deferred-backup
@@ -885,175 +1247,115 @@ func TestRun_LiveNoWorkSkipsBackup(t *testing.T) {
 	}
 }
 
-// TestRun_LiveStaleUnmatchedSkipsBackup exercises the backup gate itself: a
-// stale item no strategy matches leaves zero mappings, so backup_db is never
-// called.
-func TestRun_LiveStaleUnmatchedSkipsBackup(t *testing.T) {
-	backupCalled := false
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "backup_db":
-			backupCalled = true
-			w.Write([]byte(`{}`))
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Entirely Different","ratingKey":"200","year":1999,
-				 "guid":"plex://movie/y","Guid":[{"id":"imdb://tt9999999"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
+// TestBuildIndex_RefusesAnIncompleteLibrary pins both abort arms of the index
+// build: a section that failed to load (the partial index could false-match a
+// same-title twin from another section) and a library that indexed nothing.
+func TestBuildIndex_RefusesAnIncompleteLibrary(t *testing.T) {
+	t.Run("failed section", func(t *testing.T) {
+		cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/library/sections"):
+				w.Write([]byte(`{"MediaContainer":{"Directory":[
+					{"key":"1","title":"Movies","type":"movie"},
+					{"key":"2","title":"Movies 4K","type":"movie"}
+				]}}`))
+			case strings.Contains(r.URL.Path, "/sections/1/all"):
+				w.Write([]byte(`{"MediaContainer":{"Metadata":[
+					{"title":"Stale Movie","ratingKey":"200","year":2020,
+					 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
+				]}}`))
+			case strings.Contains(r.URL.Path, "/sections/2/all"):
+				w.WriteHeader(http.StatusInternalServerError)
+			default:
+				w.Write([]byte(`{}`))
+			}
+		})
+		orch := newOrch(t, cfg)
+		if _, ok := orch.buildIndex(t.Context()); ok {
+			t.Error("buildIndex ok = true, want false when a section fetch failed (a partial index must not be matched against)")
 		}
 	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if !orch.Run(t.Context()) {
-		t.Fatal("Run() = false, want true (an unmatched stale item is not a failure)")
-	}
-	if backupCalled {
-		t.Error("backup_db called with zero mappings ready; the gate must skip it")
-	}
-}
-
-func TestRun_EmptyPlexIndex(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Movie","year":2020,"media_type":"movie","guid":""}]
-			}}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	if orch.Run(t.Context()) {
-		t.Error("expected false when Plex library index is empty")
-	}
-}
-
-// TestRun_BackupFailureAborts pins two contracts of the live-run backup.
-// backup_db is sent once: Tautulli writes a new backup file for every
-// request it receives, so a repeat after a 503 or a timeout leaves extra
-// full-database backups that are never pruned. And Tautulli's own failure
-// verdict counts: an answer whose result is "error" means no backup was
-// written. Either way the run aborts before any write, because there is no
-// recovery point.
-func TestRun_BackupFailureAborts(t *testing.T) {
-	cases := []struct {
-		name   string
-		backup func(w http.ResponseWriter, attempt int)
-	}{
-		{"server error then success", func(w http.ResponseWriter, attempt int) {
-			if attempt == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
+	t.Run("empty library", func(t *testing.T) {
+		cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/library/sections") {
+				w.Write([]byte(`{"MediaContainer":{"Directory":[]}}`))
 				return
 			}
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		}},
-		{"error result", func(w http.ResponseWriter, _ int) {
-			w.Write([]byte(`{"response":{"result":"error","message":"Failed to create backup."}}`))
-		}},
+			w.Write([]byte(`{}`))
+		})
+		orch := newOrch(t, cfg)
+		if _, ok := orch.buildIndex(t.Context()); ok {
+			t.Error("buildIndex ok = true, want false when nothing indexed")
+		}
+	})
+}
+
+// TestClearIfNeeded pins the recently-added clear policy: a live pass clears
+// only once an update landed, because the clear empties Tautulli's whole
+// recently-added list, and a failed clear reports failure so the next pass
+// retries it.
+func TestClearIfNeeded(t *testing.T) {
+	cases := []struct {
+		name      string
+		dryRun    bool
+		updated   int
+		matched   int
+		clearFail bool
+		wantCalls int
+		want      bool
+	}{
+		{name: "live update clears", updated: 1, matched: 1, wantCalls: 1, want: true},
+		{name: "live pass without an update skips", matched: 1, want: true},
+		{name: "live failed clear reports failure", updated: 1, matched: 1, clearFail: true, wantCalls: 1},
+		{name: "dry run with a match sends nothing", dryRun: true, matched: 1, want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			callCounts := map[string]int{}
+			calls := 0
 			cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-				cmd := r.URL.Query().Get("cmd")
-				mu.Lock()
-				callCounts[cmd]++
-				attempt := callCounts[cmd]
-				mu.Unlock()
-				switch {
-				case cmd == "backup_db":
-					tc.backup(w, attempt)
-				case cmd == "get_history":
-					w.Write([]byte(`{"response":{"result":"success","data":{
-						"recordsFiltered":1,
-						"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-					}}}`))
-				case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-					w.WriteHeader(http.StatusNotFound)
-				case strings.HasSuffix(r.URL.Path, "/library/sections"):
-					w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-				case strings.Contains(r.URL.Path, "/sections/1/all"):
-					w.Write([]byte(`{"MediaContainer":{"Metadata":[
-						{"title":"Stale Movie","ratingKey":"200","year":2020,
-						 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-					]}}`))
-				default:
-					w.Write([]byte(`{}`))
+				if cmd := r.URL.Query().Get("cmd"); cmd != "delete_recently_added" {
+					t.Errorf("unexpected cmd: %s", cmd)
+					return
 				}
+				calls++
+				if tc.clearFail {
+					w.Write([]byte(`{"response":{"result":"error","message":"no"}}`))
+					return
+				}
+				w.Write([]byte(`{"response":{"result":"success"}}`))
 			})
-			cfg.DryRun = false
+			cfg.DryRun = tc.dryRun
 			orch := newOrch(t, cfg)
-			if orch.Run(t.Context()) {
-				t.Error("Run() = true, want false when backup_db fails in live mode (no recovery point, must abort)")
+			if got := orch.clearIfNeeded(t.Context(), tc.updated, tc.matched); got != tc.want {
+				t.Errorf("clearIfNeeded(updated=%d, matched=%d) = %v, want %v",
+					tc.updated, tc.matched, got, tc.want)
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if callCounts["backup_db"] != 1 {
-				t.Errorf("backup_db sent %d times, want 1 (each request writes a new backup file)", callCounts["backup_db"])
-			}
-			if callCounts["update_metadata_details"] != 0 {
-				t.Errorf("expected update_metadata_details NOT called (backup failed, no recovery point), got %d", callCounts["update_metadata_details"])
-			}
-			if callCounts["delete_recently_added"] != 0 {
-				t.Errorf("expected delete_recently_added NOT called after failed backup, got %d", callCounts["delete_recently_added"])
+			if calls != tc.wantCalls {
+				t.Errorf("delete_recently_added calls = %d, want %d", calls, tc.wantCalls)
 			}
 		})
 	}
 }
 
-// TestRun_ClearFailureFailsRun pins the cleanup-propagation contract: updates
-// landing but the recently-added clear failing must report failure.
-func TestRun_ClearFailureFailsRun(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case cmd == "update_metadata_details":
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case cmd == "delete_recently_added":
-			w.WriteHeader(http.StatusInternalServerError)
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
+// TestClearIfNeeded_DryRunPreviewsTheClear pins the other half of the policy:
+// a dry run with a mapping ready previews the clear, so the preview never
+// hides a mutation the live pass performs.
+func TestClearIfNeeded_DryRunPreviewsTheClear(t *testing.T) {
+	buf := captureLogs(t)
+
+	cfg := testServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("dry run reached Tautulli")
 	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if orch.Run(t.Context()) {
-		t.Error("Run() = true, want false when the recently-added clear fails (documented cleanup incomplete)")
+	cfg.DryRun = true
+	if !newOrch(t, cfg).clearIfNeeded(t.Context(), 0, 1) {
+		t.Fatal("clearIfNeeded() = false in dry run, want true")
+	}
+	out := buf.String()
+	if !strings.Contains(out, "would clear recently added") {
+		t.Errorf("dry run with a match must preview the recently-added clear; log:\n%s", out)
+	}
+	if strings.Contains(out, "skipping clear recently added") {
+		t.Errorf("dry run with a match must not take the no-updates skip branch; log:\n%s", out)
 	}
 }
 
@@ -1103,34 +1405,29 @@ func TestRun_RefusesOverlappingRun(t *testing.T) {
 	}
 }
 
-func TestRun_AllRemapsFail_ReturnsFalse(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case cmd == "update_metadata_details":
-			w.WriteHeader(http.StatusInternalServerError)
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if orch.Run(t.Context()) {
-		t.Error("Run() = true, want false when the only stale item failed to remap (updated=0, failed=1)")
+// TestPassOutcome_succeeded pins the pass verdict: a partial remap still made
+// progress and must not flap the health marker, while an aborted remap phase,
+// a failed recently-added clear, or a pass whose every update failed is a
+// failed pass.
+func TestPassOutcome_succeeded(t *testing.T) {
+	cases := []struct {
+		name string
+		out  passOutcome
+		want bool
+	}{
+		{name: "nothing to remap", out: passOutcome{cleared: true}, want: true},
+		{name: "every update landed", out: passOutcome{updated: 2, cleared: true}, want: true},
+		{name: "one update landed beside one failure", out: passOutcome{updated: 1, failed: 1, cleared: true}, want: true},
+		{name: "every update failed", out: passOutcome{failed: 2, cleared: true}},
+		{name: "breaker tripped after an update landed", out: passOutcome{updated: 1, failed: 10, aborted: true, cleared: true}},
+		{name: "clear failed after an update landed", out: passOutcome{updated: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.out.succeeded(); got != tc.want {
+				t.Errorf("passOutcome%+v.succeeded() = %v, want %v", tc.out, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1138,153 +1435,6 @@ func TestPaginationDelay_DefaultWhenUnset(t *testing.T) {
 	o := New(&fakePlex{}, &fakeTautulli{}, &config.Config{})
 	if got := o.paginationDelay(); got != defaultPaginationDelay {
 		t.Errorf("paginationDelay() = %v, want %v (default)", got, defaultPaginationDelay)
-	}
-}
-
-func TestRun_AbortsOnPartialSectionFailure(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[
-				{"key":"1","title":"Movies","type":"movie"},
-				{"key":"2","title":"Movies 4K","type":"movie"}
-			]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		case strings.Contains(r.URL.Path, "/sections/2/all"):
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	// Section 1 loads (index is non-empty, so the all-empty guard passes) but
-	// section 2 returns 500. The run must abort rather than remap against the
-	// partial index.
-	if orch.Run(t.Context()) {
-		t.Error("Run() = true, want false when a Plex section fetch failed (partial index must not be trusted)")
-	}
-}
-
-// TestFindStaleKeys_PlexErrorAborts pins the fail-closed rule: a Plex
-// existence-check error (not a 404) must abort rather than mark items stale.
-func TestFindStaleKeys_PlexErrorAborts(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	orch := newOrch(t, cfg)
-	items := map[string]remap.TautulliEntry{
-		"1": {Title: textsafe.NewUntrusted("A"), MediaType: remap.Movie},
-	}
-	stale, err := orch.findStaleKeys(t.Context(), items)
-	if err == nil {
-		t.Error("expected non-nil error when Plex returns 500 during the stale-key check")
-	}
-	if len(stale) != 0 {
-		t.Errorf("expected no items marked stale on error, got %d", len(stale))
-	}
-}
-
-// TestRun_AbortsWhenPlexCheckErrors pins the same rule end-to-end: a
-// persistent Plex error during the stale-key check aborts the run rather
-// than remapping an unverifiable item.
-func TestRun_AbortsWhenPlexCheckErrors(t *testing.T) {
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.WriteHeader(http.StatusInternalServerError)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	if orch.Run(t.Context()) {
-		t.Error("Run() = true, want false when Plex returns errors during the stale-key check")
-	}
-}
-
-// TestRun_BreakerTripAfterSuccessReturnsFalse pins that the run fails when
-// the consecutive-failure breaker trips during remap, even after >=1 update
-// already landed.
-func TestRun_BreakerTripAfterSuccessReturnsFalse(t *testing.T) {
-	const n = 12
-	var updateCalls atomic.Int64
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			var sb strings.Builder
-			sb.WriteString(`{"response":{"result":"success","data":{"recordsFiltered":12,"data":[`)
-			for i := range n {
-				if i > 0 {
-					sb.WriteByte(',')
-				}
-				fmt.Fprintf(&sb, `{"rating_key":%d,"title":"Movie %d","year":2020,"media_type":"movie","guid":"imdb://tt%d"}`, 100+i, i, 1000+i)
-			}
-			sb.WriteString(`]}}}`)
-			w.Write([]byte(sb.String()))
-		case cmd == "update_metadata_details":
-			// First succeeds; every later call fails, tripping the breaker
-			// only after the success was counted.
-			if updateCalls.Add(1) == 1 {
-				w.Write([]byte(`{"response":{"result":"success"}}`))
-			} else {
-				w.WriteHeader(http.StatusInternalServerError)
-			}
-		case cmd == "delete_recently_added" || cmd == "backup_db":
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.WriteHeader(http.StatusNotFound) // every item is stale
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			var sb strings.Builder
-			sb.WriteString(`{"MediaContainer":{"Metadata":[`)
-			for i := range n {
-				if i > 0 {
-					sb.WriteByte(',')
-				}
-				fmt.Fprintf(&sb, `{"title":"Movie %d","ratingKey":"%d","year":2020,"guid":"plex://movie/x%d","Guid":[{"id":"imdb://tt%d"}]}`, i, 200+i, i, 1000+i)
-			}
-			sb.WriteString(`]}}`)
-			w.Write([]byte(sb.String()))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if orch.Run(t.Context()) {
-		t.Error("Run() = true, want false when the circuit breaker tripped (even though >=1 update succeeded before the trip)")
-	}
-	if got := updateCalls.Load(); got < 11 {
-		t.Errorf("update calls = %d, want >= 11 (1 success + 10 consecutive failures to trip the breaker)", got)
 	}
 }
 
@@ -1327,49 +1477,6 @@ func TestRun_CancelledContextReturnsFalse(t *testing.T) {
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
 	if o.Run(ctx) {
 		t.Error("Run() = true, want false when the context is cancelled (a shutdown-interrupted run must not report success)")
-	}
-}
-
-func TestRun_PartialRemapFailureStillSucceeds(t *testing.T) {
-	var updates atomic.Int64
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":2,
-				"data":[
-					{"rating_key":100,"title":"Movie A","year":2020,"media_type":"movie","guid":"imdb://tt1000001"},
-					{"rating_key":101,"title":"Movie B","year":2021,"media_type":"movie","guid":"imdb://tt1000002"}
-				]
-			}}}`))
-		case cmd == "update_metadata_details":
-			// One failure is far below the breaker threshold, so the run
-			// still makes progress.
-			if updates.Add(1) == 1 {
-				w.Write([]byte(`{"response":{"result":"success"}}`))
-			} else {
-				w.WriteHeader(http.StatusInternalServerError)
-			}
-		case cmd == "delete_recently_added" || cmd == "backup_db":
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.WriteHeader(http.StatusNotFound) // both items are stale
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Movie A","ratingKey":"200","year":2020,"guid":"plex://movie/a","Guid":[{"id":"imdb://tt1000001"}]},
-				{"title":"Movie B","ratingKey":"201","year":2021,"guid":"plex://movie/b","Guid":[{"id":"imdb://tt1000002"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if !orch.Run(t.Context()) {
-		t.Error("Run() = false, want true: a partial remap (one update landed, one failed, breaker not tripped) made progress and must not flap the health marker")
 	}
 }
 
@@ -1461,39 +1568,6 @@ func TestRunScheduler_ResetsFailureCountOnSuccess(t *testing.T) {
 	}
 }
 
-func TestRun_ShutdownDuringRemapReturnsFalse(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case cmd == "update_metadata_details":
-			cancel()
-			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = false
-	orch := newOrch(t, cfg)
-	if orch.Run(ctx) {
-		t.Error("Run() = true, want false when shutdown cancels the context during the remap phase (a cancelled run must not report success even if an update landed before the signal)")
-	}
-}
-
 // shutdownOnUpdateTautulli cancels the run context on the first UpdateMetadata
 // call and returns an error, simulating graceful shutdown arriving mid-remap.
 type shutdownOnUpdateTautulli struct {
@@ -1522,44 +1596,6 @@ func TestApplyRemappings_ShutdownDuringUpdateIsNotAFailure(t *testing.T) {
 	}
 	if aborted {
 		t.Error("aborted = true, want false (a shutdown breaks the loop cleanly; it does not trip the breaker)")
-	}
-}
-
-func TestRun_DryRunWithMatch_PreviewsClear(t *testing.T) {
-	buf := captureLogs(t)
-
-	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
-		cmd := r.URL.Query().Get("cmd")
-		switch {
-		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
-		case strings.HasSuffix(r.URL.Path, "/library/metadata/100"):
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
-		default:
-			w.Write([]byte(`{}`))
-		}
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	if !orch.Run(t.Context()) {
-		t.Fatal("Run() = false, want true (a dry-run with a successful match is a successful pass)")
-	}
-	out := buf.String()
-	if !strings.Contains(out, "would clear recently added") {
-		t.Errorf("dry-run with a match must PREVIEW the recently-added clear so the preview does not hide a mutation the live run performs; log lacked the preview line:\n%s", out)
-	}
-	if strings.Contains(out, "skipping clear recently added") {
-		t.Errorf("dry-run with a match must not take the no-updates skip branch; log:\n%s", out)
 	}
 }
 
@@ -1592,7 +1628,7 @@ func TestResolveStaleShows(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	resolved := o.resolveStaleShows(t.Context(), stale)
+	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
 	if len(resolved) != 1 {
 		t.Fatalf("resolved = %v, want exactly {10:11}", resolved)
 	}
@@ -1601,6 +1637,77 @@ func TestResolveStaleShows(t *testing.T) {
 	}
 	if _, ok := resolved["40"]; ok {
 		t.Error("a resolution to the same (unchanged) key must not be recorded")
+	}
+	if len(unresolved) != 0 {
+		t.Errorf("unresolved = %v, want none (no lookup errored)", unresolved)
+	}
+}
+
+// TestResolveStaleShows_ErroredResolutionIsReportedUnresolved pins the error
+// arm: Plex refusing to name a show must reach the caller as a key to keep
+// away from the title heuristics, not as a show that matched nothing.
+func TestResolveStaleShows_ErroredResolutionIsReportedUnresolved(t *testing.T) {
+	stale := map[string]remap.TautulliEntry{
+		"10": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/ambiguous"}},
+		"20": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/hit"}},
+	}
+	fp := &resolveFakePlex{resolve: func(_ context.Context, guid string) (string, error) {
+		if guid == "plex://episode/hit" {
+			return "21", nil
+		}
+		return "", fmt.Errorf("episode GUID matches items under more than one show")
+	}}
+	o := New(fp, &fakeTautulli{}, &config.Config{})
+
+	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
+	if !slices.Equal(unresolved, []string{"10"}) {
+		t.Errorf("unresolved = %v, want [10] (its only GUID errored)", unresolved)
+	}
+	if resolved["20"] != "21" {
+		t.Errorf("resolved[20] = %q, want 21 (one show's error must not withhold another)", resolved["20"])
+	}
+}
+
+// TestResolveStaleShows_ShutdownIsNotReportedAsAPlexRefusal pins the
+// attribution: a lookup the pass cut off itself must not reach the caller as a
+// show Plex would not name.
+func TestResolveStaleShows_ShutdownIsNotReportedAsAPlexRefusal(t *testing.T) {
+	stale := map[string]remap.TautulliEntry{
+		"10": {MediaType: remap.Show, EpisodeGUIDs: []string{"plex://episode/a", "plex://episode/b"}},
+	}
+	tests := []struct {
+		name   string
+		answer func(ctx context.Context) (string, error)
+	}{
+		{
+			name: "the shutdown landed during the request",
+			answer: func(ctx context.Context) (string, error) {
+				return "", fmt.Errorf("get /library/all: %w", ctx.Err())
+			},
+		},
+		{
+			name:   "the shutdown landed between two GUIDs",
+			answer: func(context.Context) (string, error) { return "", nil },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fp := &resolveFakePlex{resolve: func(reqCtx context.Context, _ string) (string, error) {
+				cancel()
+				return tc.answer(reqCtx)
+			}}
+			o := New(fp, &fakeTautulli{}, &config.Config{})
+
+			resolved, unresolved := o.resolveStaleShows(ctx, stale)
+			if len(unresolved) != 0 {
+				t.Errorf("unresolved = %v, want none: the shutdown cut the lookup off, so Plex refused nothing", unresolved)
+			}
+			if len(resolved) != 0 {
+				t.Errorf("resolved = %v, want none", resolved)
+			}
+		})
 	}
 }
 
@@ -1620,13 +1727,38 @@ func TestResolveOneShow_TriesUntilResolvedToleratingErrors(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	got := o.resolveOneShow(t.Context(),
+	got, err := o.resolveOneShow(t.Context(),
 		[]string{"plex://episode/err", "plex://episode/miss", "plex://episode/hit"})
+	if err != nil {
+		t.Fatalf("err = %v, want nil (a later GUID resolved, so no error decided the outcome)", err)
+	}
 	if got != "500" {
 		t.Errorf("resolveOneShow = %q, want 500", got)
 	}
 	if calls != 3 {
 		t.Errorf("resolve calls = %d, want 3 (each tried until the hit)", calls)
+	}
+}
+
+// TestResolveOneShow_ReportsTheErrorWhenNothingResolved pins the error the
+// caller acts on: with no GUID resolved, the first lookup error is returned
+// rather than the empty key a GUID matching nothing produces.
+func TestResolveOneShow_ReportsTheErrorWhenNothingResolved(t *testing.T) {
+	fp := &resolveFakePlex{resolve: func(_ context.Context, guid string) (string, error) {
+		if guid == "plex://episode/ambiguous" {
+			return "", fmt.Errorf("two shows")
+		}
+		return "", nil
+	}}
+	o := New(fp, &fakeTautulli{}, &config.Config{})
+
+	got, err := o.resolveOneShow(t.Context(),
+		[]string{"plex://episode/ambiguous", "plex://episode/miss"})
+	if err == nil {
+		t.Fatal("err = nil, want the lookup error: Plex refusing to name the show is not the same answer as no show matching")
+	}
+	if got != "" {
+		t.Errorf("resolveOneShow = %q, want empty", got)
 	}
 }
 

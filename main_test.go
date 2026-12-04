@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -55,8 +54,9 @@ func TestMarkerPath_is_the_apps_own_file_in_dev_shm(t *testing.T) {
 	}
 }
 
-// fakeServers answers as Tautulli and Plex at once: one history row whose
-// rating key still exists in Plex, so a pass succeeds with nothing to fix.
+// fakeServers answers as Tautulli and Plex at once: the identity read every
+// pass opens with, and one history row. No entry is stale, so a pass
+// succeeds with nothing to fix.
 func fakeServers(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,8 +66,8 @@ func fakeServers(t *testing.T) string {
 				"recordsFiltered":1,
 				"data":[{"rating_key":42,"title":"Movie","year":2020,"media_type":"movie","guid":""}]
 			}}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/":
+			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"test-machine"}}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}

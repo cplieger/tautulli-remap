@@ -8,6 +8,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -16,6 +17,12 @@ import (
 	"github.com/cplieger/plexapi/v3"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
+
+// ErrConfig wraps a Plex answer no retry can fix: a refused or missing token,
+// a path the server will not serve, or an answer carrying no Plex envelope,
+// which is what a wrong base URL or a non-Plex origin returns. A caller
+// reports the configured address and credential rather than a server fault.
+var ErrConfig = errors.New("plex refused the request or did not answer as Plex")
 
 // Client is the remap-facing Plex API client.
 type Client struct {
@@ -37,19 +44,6 @@ func New(plexURL string, token plexapi.Token) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// ItemExists reports whether a Plex library item with the given rating key
-// currently exists. A non-numeric key is treated as not-exists (false, nil).
-// A 200 means it exists, a 404 means it definitively does not; any other
-// failure returns an error — callers must fail closed rather than treat the
-// item as stale.
-func (c *Client) ItemExists(ctx context.Context, ratingKey string) (bool, error) {
-	if !remap.RatingKey(ratingKey).IsValid() {
-		slog.Warn("invalid rating key (non-numeric)", "key", ratingKey)
-		return false, nil
-	}
-	return c.api.ItemExists(ctx, plexapi.RatingKey(ratingKey))
-}
-
 // LibrarySections returns all library sections. A non-nil error means the
 // list could not be fetched; callers treat that as a degraded Plex rather
 // than an empty library.
@@ -69,7 +63,9 @@ func (c *Client) LibrarySections(ctx context.Context) ([]remap.Section, error) {
 // parsed and GUIDs normalized (unsupported formats dropped, entries with a
 // non-numeric rating key skipped with a warning). A non-nil error means the
 // section could not be fetched; callers must not mistake a partial outage
-// for missing content.
+// for missing content. An empty slice with a nil error is no evidence that
+// the section is empty either: a section whose storage is unmounted lists no
+// rows with a 200, exactly as a genuinely empty one does.
 func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.LibItem, error) {
 	if !remap.RatingKey(sectionKey).IsValid() {
 		return nil, fmt.Errorf("invalid section key (non-numeric): %q", sectionKey)
@@ -102,10 +98,26 @@ func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.Lib
 	return out, nil
 }
 
+// Identity returns the machine identifier of the Plex server that answered,
+// the one read whose answer names the server rather than describing content.
+// A refused token and an answer that is not Plex's wrap ErrConfig; any other
+// non-nil error means the server could not be reached.
+func (c *Client) Identity(ctx context.Context) (string, error) {
+	id, err := c.api.Identity(ctx)
+	if err != nil {
+		if plexapi.IsConfigError(err) || plexapi.IsUnknownAnswer(err) {
+			return "", fmt.Errorf("%w: %w", ErrConfig, err)
+		}
+		return "", fmt.Errorf("plex identity: %w", err)
+	}
+	return id.MachineIdentifier, nil
+}
+
 // ResolveEpisodeShow resolves a Plex episode GUID (plex://episode/<hash>)
 // to the rating key of the show that currently contains it. Returns ("", nil)
-// when the GUID matches nothing or is ambiguous (multiple shows); a non-nil
-// error means the lookup could not be completed.
+// when the GUID matched nothing, or matched only rows carrying no show key.
+// An empty GUID, matches disagreeing on their show, a show key that is not
+// a canonical rating key, and a lookup that could not be completed are errors.
 func (c *Client) ResolveEpisodeShow(ctx context.Context, episodeGUID string) (string, error) {
 	show, err := c.api.ShowForEpisodeGUID(ctx, episodeGUID)
 	if err != nil {
