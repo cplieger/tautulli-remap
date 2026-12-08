@@ -374,12 +374,12 @@ func TestBuildPlexIndex_AllThreeIndexes(t *testing.T) {
 				{"key":"3","title":"Music","type":"artist"}
 			]}}`))
 		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
 				{"title":"The Matrix","ratingKey":"42","year":1999,
 				 "guid":"plex://movie/abc","Guid":[{"id":"imdb://tt0133093"}]}
 			]}}`))
 		case strings.Contains(r.URL.Path, "/sections/2/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
 				{"title":"Breaking Bad","ratingKey":"99","year":2008,
 				 "guid":"plex://show/def","Guid":[{"id":"tvdb://81189"}]}
 			]}}`))
@@ -469,7 +469,7 @@ func TestBuildPlexIndex_CancelBetweenSections(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/sections/"):
 			sectionAllHits.Add(1)
 			cancel()
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[]}}`))
+			w.Write([]byte(`{"MediaContainer":{"totalSize":0,"Metadata":[]}}`))
 		}
 	})
 	pc, perr := plex.New(cfg.PlexURL, plex.Token(cfg.PlexToken.Reveal()))
@@ -712,7 +712,7 @@ func TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/library/sections"):
 			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
 		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
 				{"title":"Stale Movie","ratingKey":"200","year":2020,
 				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
 			]}}`))
@@ -815,11 +815,11 @@ func TestRun_PlexIdentityFailureFailsThePass(t *testing.T) {
 const (
 	moviesSectionList = `{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`
 	noSectionList     = `{"MediaContainer":{"Directory":[]}}`
-	matchingMovieRow  = `{"MediaContainer":{"Metadata":[
+	matchingMovieRow  = `{"MediaContainer":{"totalSize":1,"Metadata":[
 		{"title":"Stale Movie","ratingKey":"200","year":2020,
 		 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
 	]}}`
-	otherMovieRow = `{"MediaContainer":{"Metadata":[
+	otherMovieRow = `{"MediaContainer":{"totalSize":1,"Metadata":[
 		{"title":"Entirely Different","ratingKey":"200","year":1999,
 		 "guid":"plex://movie/y","Guid":[{"id":"imdb://tt9999999"}]}
 	]}}`
@@ -1015,7 +1015,7 @@ func staleMovies(n int) (map[string]remap.TautulliEntry, string) {
 		}
 		rows = append(rows, fmt.Sprintf(row, i, 200+i, guid))
 	}
-	return stale, `{"MediaContainer":{"Metadata":[` + strings.Join(rows, ",") + `]}}`
+	return stale, fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, n, strings.Join(rows, ","))
 }
 
 // TestRemapStale_FailingPassReportsFailure pins the three tallies that fail a
@@ -1093,7 +1093,7 @@ func TestRemapStale_AmbiguousShowIsReportedUnmatched(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/library/sections"):
 			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"TV","type":"show"}]}}`))
 		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[
+			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
 				{"title":"Stale Show","ratingKey":"300","year":2019,
 				 "guid":"plex://show/new","Guid":[{"id":"tvdb://111"}]}
 			]}}`))
@@ -1260,7 +1260,7 @@ func TestBuildIndex_RefusesAnIncompleteLibrary(t *testing.T) {
 					{"key":"2","title":"Movies 4K","type":"movie"}
 				]}}`))
 			case strings.Contains(r.URL.Path, "/sections/1/all"):
-				w.Write([]byte(`{"MediaContainer":{"Metadata":[
+				w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
 					{"title":"Stale Movie","ratingKey":"200","year":2020,
 					 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
 				]}}`))
