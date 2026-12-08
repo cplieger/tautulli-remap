@@ -118,7 +118,7 @@ func TestLibraryAll(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[
+		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[
 			{"ratingKey":"100","title":"The Matrix","year":1999,
 			 "guid":"com.plexapp.agents.imdb://tt0133093?lang=en",
 			 "Guid":[{"id":"imdb://tt0133093"},{"id":"tmdb://603"}]},
@@ -166,6 +166,29 @@ func TestLibraryAll_ErrorPropagates(t *testing.T) {
 	})
 	if _, err := c.LibraryAll(t.Context(), "7"); err == nil {
 		t.Error("nil error on 503 — a partial outage must not read as missing content")
+	}
+}
+
+// TestLibraryAll_RepeatedPageIsAFailedRead pins the read of a server that
+// answers every window with the rows of the first while counting more: paging
+// cannot reach the rest of that listing, so the section fails rather than
+// coming back as the one window it kept repeating.
+func TestLibraryAll_RepeatedPageIsAFailedRead(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/library/sections/7/all") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":4,"Metadata":[
+			{"ratingKey":"100","title":"The Matrix","year":1999},
+			{"ratingKey":"101","title":"Barbie","year":2023}]}}`))
+	})
+	got, err := c.LibraryAll(t.Context(), "7")
+	if err == nil {
+		t.Fatalf("nil error for a listing paging cannot reach the end of; got %d items", len(got))
+	}
+	if len(got) != 0 {
+		t.Errorf("LibraryAll = %d items beside its error, want 0: part of a listing must not read as the section", len(got))
 	}
 }
 
