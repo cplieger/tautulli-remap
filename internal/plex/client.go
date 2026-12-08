@@ -8,6 +8,7 @@ package plex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,10 +19,12 @@ import (
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
 
-// ErrConfig wraps a Plex answer no retry can fix: a refused or missing token,
-// a path the server will not serve, or an answer carrying no Plex envelope,
-// which is what a wrong base URL or a non-Plex origin returns. A caller
-// reports the configured address and credential rather than a server fault.
+// ErrConfig wraps an answer no retry can fix and no server fault explains: a
+// refused or missing token, a path the server will not serve, a redirect, or
+// an answer that is not Plex's (no envelope, a body that is not Plex's JSON,
+// an over-cap body, an identity naming no server), which is what a wrong base
+// URL or a non-Plex origin returns. A caller reports the configured address
+// and credential rather than a server fault.
 var ErrConfig = errors.New("plex refused the request or did not answer as Plex")
 
 // Client is the remap-facing Plex API client.
@@ -100,17 +103,36 @@ func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.Lib
 
 // Identity returns the machine identifier of the Plex server that answered,
 // the one read whose answer names the server rather than describing content.
-// A refused token and an answer that is not Plex's wrap ErrConfig; any other
-// non-nil error means the server could not be reached.
+// The answers ErrConfig lists wrap it; any other non-nil error is a transport
+// failure, a status still transient after retries, or a 5xx server fault.
 func (c *Client) Identity(ctx context.Context) (string, error) {
 	id, err := c.api.Identity(ctx)
 	if err != nil {
-		if plexapi.IsConfigError(err) || plexapi.IsUnknownAnswer(err) {
+		if isConfigAnswer(err) {
 			return "", fmt.Errorf("%w: %w", ErrConfig, err)
 		}
 		return "", fmt.Errorf("plex identity: %w", err)
 	}
+	// plexapi refuses only an envelope-less answer; an envelope without the
+	// field still decodes, and an empty ID would name no server.
+	if id.MachineIdentifier == "" {
+		return "", fmt.Errorf("%w: plex identity: the answer names no server", ErrConfig)
+	}
 	return id.MachineIdentifier, nil
+}
+
+// isConfigAnswer reports whether err is an answer from the configured address
+// that ErrConfig describes: a non-transient status below 500 (a 3xx redirect
+// plexapi refuses to follow, a 4xx), an answer plexapi could not classify, a
+// body that does not decode as the identity, or one over the read cap.
+func isConfigAnswer(err error) bool {
+	if se, ok := errors.AsType[*plexapi.StatusError](err); ok {
+		return se.Code < 500 && !se.IsTransient()
+	}
+	_, tooLarge := errors.AsType[*plexapi.ResponseTooLargeError](err)
+	_, syntax := errors.AsType[*json.SyntaxError](err)
+	_, wrongType := errors.AsType[*json.UnmarshalTypeError](err)
+	return plexapi.IsUnknownAnswer(err) || tooLarge || syntax || wrongType
 }
 
 // ResolveEpisodeShow resolves a Plex episode GUID (plex://episode/<hash>)

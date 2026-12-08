@@ -183,7 +183,8 @@ func (o *Orchestrator) plexReached(ctx context.Context) bool {
 		case ctx.Err() != nil:
 			slog.Info("Plex identity read interrupted by shutdown", "cause", context.Cause(ctx))
 		case errors.Is(err, plex.ErrConfig):
-			slog.Error("Plex refused the identity read; check PLEX_URL and PLEX_TOKEN", "error", err)
+			slog.Error("Plex refused the identity read or did not answer as Plex; check PLEX_URL and PLEX_TOKEN",
+				"error", err)
 		default:
 			slog.Error("cannot reach Plex", "error", err)
 		}
@@ -470,13 +471,11 @@ func addHistoryPage(page *tautulli.HistoryPage, items map[string]remap.TautulliE
 	return captured
 }
 
-// findStaleKeys returns no entries, and asks Plex nothing: no by-key answer
-// names the server that produced it, so a 404 from a proxy or a wrong base
-// URL is indistinguishable from a deleted item, and plexapi v3.1.0-dev.1
-// withdrew the existence call for that reason. A key leaves a library only
-// through a complete section walk; acting on anything weaker rewrites live
-// Tautulli history in applyMatched. The walk signal is the input this step
-// waits for.
+// findStaleKeys returns no entries, and asks Plex nothing: no Plex answer
+// witnesses an absent key. A by-key 404 names no server, and even a complete
+// section walk cannot tell which server answered or an unmounted section from
+// an empty one (plexapi docs/how-it-works.md). Acting on weaker evidence
+// rewrites live Tautulli history in applyMatched.
 func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.TautulliEntry {
 	slog.Warn("stale-key detection unavailable: no Plex answer witnesses an absent key, so no item is remapped this pass",
 		"history_items", len(items))
@@ -487,8 +486,8 @@ func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.Tautul
 // key through one of their retained episode GUIDs. Movies and shows without
 // episode GUIDs are skipped. It also returns the stale keys whose resolution
 // errored: Plex would not name their show, so the caller must keep them away
-// from the title heuristics. A genuine Plex outage is already caught by the
-// index build.
+// from the title heuristics. A lookup error, an outage included, withholds
+// that show and never fails the pass.
 func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) (resolved map[string]string, unresolved []string) {
 	var mu sync.Mutex
 	resolved = map[string]string{}
