@@ -763,6 +763,25 @@ func TestRun_PlexIdentityFailureFailsThePass(t *testing.T) {
 			wantLog: "Plex refused the identity read",
 		},
 		{
+			name: "an HTML page at the address names the address",
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(`<!doctype html><title>Login</title>`))
+			},
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name: "a redirect at the address names the address",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
+			},
+			wantLog: "Plex refused the identity read",
+		},
+		{
+			name:    "an identity naming no server names the address",
+			respond: func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"MediaContainer":{}}`)) },
+			wantLog: "Plex refused the identity read",
+		},
+		{
 			name:    "a server fault reports Plex unreachable",
 			respond: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotImplemented) },
 			wantLog: "cannot reach Plex",

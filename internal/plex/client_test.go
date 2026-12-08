@@ -89,15 +89,44 @@ func TestIdentity(t *testing.T) {
 			t.Errorf("err = %v, want ErrConfig: a 401 means the token is wrong, which no retry fixes", err)
 		}
 	})
-	t.Run("an answer carrying no Plex envelope is a configuration fault", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+	// Each of these is something answering at the configured address that is
+	// not a Plex server: a wrong base URL, another web app or a proxy.
+	notPlex := []struct {
+		name    string
+		respond http.HandlerFunc
+	}{
+		{"an answer carrying no Plex envelope", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{}`))
+		}},
+		{"an envelope naming no server", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"x"}}`))
+		}},
+		{"an HTML page", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<!doctype html><title>Login</title>`))
+		}},
+		{"JSON of the wrong shape", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":42}}`))
+		}},
+		{"a redirect", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://elsewhere.example/login", http.StatusSeeOther)
+		}},
+		{"a body over the read cap", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"` + strings.Repeat("a", 10<<20) + `"}}`))
+		}},
+	}
+	for _, tc := range notPlex {
+		t.Run(tc.name+" is a configuration fault", func(t *testing.T) {
+			c := newTestClient(t, tc.respond)
+			got, err := c.Identity(t.Context())
+			if !errors.Is(err, ErrConfig) {
+				t.Errorf("err = %v, want ErrConfig: something answered PLEX_URL that is not Plex", err)
+			}
+			if got != "" {
+				t.Errorf("Identity = %q beside its error, want empty", got)
+			}
 		})
-		_, err := c.Identity(t.Context())
-		if !errors.Is(err, ErrConfig) {
-			t.Errorf("err = %v, want ErrConfig: an envelopeless 200 is what a wrong base URL answers", err)
-		}
-	})
+	}
 	t.Run("a server fault is not a configuration fault", func(t *testing.T) {
 		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotImplemented)
