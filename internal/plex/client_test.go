@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cplieger/go/masked"
 )
 
 // The HTTP transport (retry, redirect refusal, status mapping, body caps)
-// is github.com/cplieger/plexapi/v3 and is tested there. These tests pin the
+// is github.com/cplieger/plexapi/v4 and is tested there. These tests pin the
 // adapter: type mapping into remap structs, GUID normalization, and the
 // workflow's fail-closed rules.
 
@@ -18,7 +20,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL, "test-token")
+	c, err := New(srv.URL, masked.NewSecret("test-token"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +28,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 }
 
 func TestNewRejectsBadURL(t *testing.T) {
-	if _, err := New("not a url\x7f", "tok"); err == nil {
+	if _, err := New("not a url\x7f", masked.NewSecret("tok")); err == nil {
 		t.Error("New accepted a garbage URL")
 	}
 }
