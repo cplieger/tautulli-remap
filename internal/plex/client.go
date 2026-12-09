@@ -1,4 +1,4 @@
-// Package plex adapts the shared github.com/cplieger/plexapi/v3 client to the
+// Package plex adapts the shared github.com/cplieger/plexapi/v4 client to the
 // remap workflow's types. The HTTP transport — token-in-header-only,
 // redirect refusal, same-origin path guard, transparent retry of transient
 // failures, bounded reads — is the library's; this package owns only the
@@ -14,8 +14,9 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
 
@@ -32,14 +33,10 @@ type Client struct {
 	api *plexapi.Client
 }
 
-// Token is plexapi's Plex-token type, re-exported so a caller constructing a
-// client through this wrapper does not import plexapi for one conversion.
-type Token = plexapi.Token
-
 // New builds the client for the given server URL and token. The library
 // validates the URL and installs the hardened transport (refuse-all
 // redirects, header-borne token, retry with Retry-After honoring).
-func New(plexURL string, token plexapi.Token) (*Client, error) {
+func New(plexURL string, token masked.Secret) (*Client, error) {
 	api, err := plexapi.New(plexURL, token)
 	if err != nil {
 		return nil, fmt.Errorf("plex client: %w", err)

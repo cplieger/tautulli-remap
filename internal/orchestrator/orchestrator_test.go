@@ -115,7 +115,7 @@ func withPlexIdentity(h http.HandlerFunc) http.HandlerFunc {
 
 func newOrch(t *testing.T, cfg *config.Config) *Orchestrator {
 	t.Helper()
-	pc, perr := plex.New(cfg.PlexURL, plex.Token(cfg.PlexToken.Reveal()))
+	pc, perr := plex.New(cfg.PlexURL, cfg.PlexToken)
 	if perr != nil {
 		t.Fatalf("plex.New: %v", perr)
 	}
@@ -393,7 +393,7 @@ func TestBuildPlexIndex_AllThreeIndexes(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	pc, perr := plex.New(cfg.PlexURL, plex.Token(cfg.PlexToken.Reveal()))
+	pc, perr := plex.New(cfg.PlexURL, cfg.PlexToken)
 	if perr != nil {
 		t.Fatalf("plex.New: %v", perr)
 	}
@@ -449,7 +449,7 @@ func TestBuildPlexIndex_SkipsNonMovieShowSections(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	pc, perr := plex.New(cfg.PlexURL, plex.Token(cfg.PlexToken.Reveal()))
+	pc, perr := plex.New(cfg.PlexURL, cfg.PlexToken)
 	if perr != nil {
 		t.Fatalf("plex.New: %v", perr)
 	}
@@ -478,7 +478,7 @@ func TestBuildPlexIndex_CancelBetweenSections(t *testing.T) {
 			w.Write([]byte(`{"MediaContainer":{"totalSize":0,"Metadata":[]}}`))
 		}
 	})
-	pc, perr := plex.New(cfg.PlexURL, plex.Token(cfg.PlexToken.Reveal()))
+	pc, perr := plex.New(cfg.PlexURL, cfg.PlexToken)
 	if perr != nil {
 		t.Fatalf("plex.New: %v", perr)
 	}
