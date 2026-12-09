@@ -18,8 +18,8 @@ github.com/cplieger/go/textsafe v1.2.0-dev.1 h1:HgwI8adSjlg5SDZdmSEXoFm1CvsWC/Gs
 github.com/cplieger/go/textsafe v1.2.0-dev.1/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/go/xmlx v1.2.0-dev.1 h1:ddWy9w6O/HytTidbMhJ/48lm6bsq43E/G7lLIGZosBE=
 github.com/cplieger/go/xmlx v1.2.0-dev.1/go.mod h1:9XU9JYJxrsyCGp1sY2yGIqswAX6k2nXPgBkNfvknNEU=
-github.com/cplieger/plexapi/v3 v3.1.0-dev.8 h1:4t9/bmwS2IEGtEY6rXCtXjrEmKcyfXmLAWa5oT+ccWE=
-github.com/cplieger/plexapi/v3 v3.1.0-dev.8/go.mod h1:LTOWru0b39oJHZoda8eGIwwWGit57qERDRLSPBrYkJA=
+github.com/cplieger/plexapi/v3 v3.1.0-dev.9 h1:OgR7q0yFMrnAjAI4K2KiCOwiGY/zbRIUS6s6kLeHrN8=
+github.com/cplieger/plexapi/v3 v3.1.0-dev.9/go.mod h1:hjhKglr/92jw94G5nQB+dcWPD8Q8qgD1evq+ysPEbfg=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
 golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
 pgregory.net/rapid v1.3.0 h1:vBvO0VSqti75J1jjYqpgPNBLKMd1+gxa9fYo7vk/Exc=
