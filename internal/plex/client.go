@@ -15,7 +15,7 @@ import (
 	"strconv"
 
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/plexapi/v3"
+	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
 
