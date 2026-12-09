@@ -8,16 +8,27 @@ Plex gives every movie, show, season and episode an internal ID, its rating key.
 
 ## One pass, step by step
 
-Before step 1, tautulli-remap asks your Plex server which server it is. If Plex does not answer, answers that the token is wrong, or something other than Plex answers at `PLEX_URL`, the pass fails there and names Plex in the log.
+Before step 1, tautulli-remap asks your Plex server which server it is. If Plex does not answer, answers that the token is wrong, or something other than Plex answers at `PLEX_URL`, the pass fails there and names Plex in the log. The first pass pins the server that answers. If a later pass meets another server, it stops there too, as [Checks before anything changes](#checks-before-anything-changes) describes.
 
-1. It reads Tautulli's watch history for movies and TV episodes, 1,000 entries per request, half a second apart. Episodes are grouped under their show. If the history holds more entries than `MAX_HISTORY_RECORDS`, the pass stops here.
-2. It looks for history entries whose rating key points at an item Plex no longer holds. It finds none, and asks Plex nothing. An answer about one rating key cannot tell a deleted item from an item this Plex never held, because the answer names no server. A reverse proxy, or an address that reaches a different Plex, answers exactly like a Plex that lost the item. Acting on that answer rewrites correct history. Even a full read of a library cannot prove an item is gone, because it does not say which Plex server answered, and a library whose storage is unmounted lists nothing just as an empty one does. Until a pass can rule out both, no entry is stale and the pass stops here, having changed nothing.
-3. It reads every movie and TV library in Plex to build its lookup tables. If one library's fetch fails, the pass stops, because a table missing those items could match an item to the wrong title.
-4. It resolves stale shows through their episodes, then matches every stale item with the methods below.
-5. With `DRY_RUN=false`, it backs up Tautulli's database and updates each match. With `DRY_RUN=true`, it only logs each match.
+1. It reads Tautulli's watch history for movies and TV episodes, 1,000 entries per request, half a second apart. Episodes are grouped under their show. If the history holds more entries than `MAX_HISTORY_RECORDS`, the pass stops here. If the history is empty, the pass ends here with nothing to fix.
+2. It reads every movie and TV library in Plex to the end, to build its lookup tables. If one library's read fails or ends short of the count Plex gave, the pass stops. A table missing those items could make an item Plex still holds look stale, or match an item to the wrong title. Then it runs the library size check and saves the [state file](#the-state-file). A history entry is stale when no library listed its rating key.
+3. It resolves stale shows through their episodes. A show that Plex names under its old key is still in your library, so it is no longer stale.
+4. It matches every stale item with the methods below.
+5. If anything matched, it reads every library again. A library that changes during a read can miss an item, so a match whose old key this second read lists is dropped. Then, with `DRY_RUN=false`, it backs up Tautulli's database and updates each match. With `DRY_RUN=true`, it only logs each match.
 6. If it updated anything, it clears Tautulli's recently added list.
 
-Each pass that gets past its checks ends with a `scan complete` line. A pass that stops early logs its reason instead. The `scan complete` line counts the entries read, the stale, matched and unmatched ones, and the updates made and failed. While step 2 finds no stale entry, every pass logs `stale-key detection unavailable`, and every count after the entries read is zero. Steps 3 to 6 above describe what a pass does once it has stale entries to work with. Each stale item no method could match then gets its own `no match` line with its title, year and old key.
+Each pass that gets past its checks ends with a `scan complete` line. A pass that stops early logs its reason instead. The `scan complete` line counts the entries read, the stale, matched and unmatched ones, and the updates made and failed. Each stale item no method could match gets its own `no match` line with its title, year and old key.
+
+## Checks before anything changes
+
+A full read of a Plex library does not say which Plex server answered. A library whose storage is not mounted lists no items, just as an empty library does. In both cases, history entries for items your Plex still holds would look stale and could be matched to the wrong item. Two checks stop the pass before that happens.
+
+- The server check. Every Plex server has its own ID, its machine identifier, which it sends in the answer before step 1. The app saves that ID in the state file, which pins the app to that server. A later pass whose Plex answers with another identifier stops before it reads Tautulli. It logs `Plex answered as another server than the one this app pinned` with both identifiers.
+- The library size check. A movie or TV library that lists no items stops the pass before any change, whether the app has seen it before or not. So does a library that lists fewer than half the items it listed at the last pass that got past this check. A library missing from Plex's list of libraries counts as listing none. A library the app has not seen before that lists items is recorded, not checked.
+
+For example, a library that listed 10 items passes with 5 and stops the pass with 4. A library that listed 3 stops it with 1, and one that listed 2 passes with 1. Each library that lists nothing gets a `Plex library lists no items` line with its title and key, and the pass logs `a Plex movie or show library lists no items` and fails. Each library that shrank or is missing gets a `Plex library shrank since the last pass` line with its title, key and both counts, and the pass logs `a Plex library lists far fewer items than at the last pass` and fails.
+
+A pass that a check stops makes no backup and changes nothing in Tautulli. It leaves the state file as it was, so the next pass checks against the same saved values. A library that lists nothing stops every pass until it lists an item. Check that its storage is mounted, and remove from Plex a library you keep empty. When a library shrank or went away on purpose, [start over](#start-over).
 
 ## Match methods, most precise first
 
@@ -48,6 +59,9 @@ A pass fails in these cases:
 
 - another pass holds the run lock
 - Plex does not answer the identity read that opens the pass, or something other than Plex answers it
+- Plex answers as another server than the one the app pinned
+- a library lists no items, or fewer than half the items it listed at the last pass
+- the state file cannot be read or saved
 - Tautulli or Plex returns an error before matching
 - the backup fails
 - 10 updates fail in a row
@@ -55,6 +69,21 @@ A pass fails in these cases:
 - updates failed and none succeeded
 
 A pass where some updates succeed and some fail counts as a success, and the next pass retries what is left. A pass that leaves items unmatched and updates nothing also counts as a success.
+
+## The state file
+
+tautulli-remap keeps the file `/config/state.json` between passes. It holds the machine identifier of the Plex server the app pinned. It also holds the title and item count of each movie and TV library, as the last pass that got past both checks listed them.
+
+- With no file, the first pass that reaches Plex saves the server that answered, before it reads Tautulli, and logs `pinned this Plex server`.
+- A pass saves the library counts after both checks, before it matches anything. A dry run saves them too, so the first pass that applies changes is already checked.
+- A pass that ends in step 1, fails in step 2 or is stopped by a check does not save the counts.
+- The file is replaced in one step, so a crash leaves the old file or the new one.
+- A file the app cannot read fails every pass with `cannot read the state file; remove it to start over`. The app never rewrites that file.
+- A file the app cannot write fails the pass with `cannot save the state file; check that the /config volume is writable`, before any backup or change.
+
+### Start over
+
+Remove `state.json` from the folder you mapped to `/config`, which is `/opt/appdata/tautulli-remap` in the example compose file. The image has no shell, so do this on the host. The next pass pins the server that answers and records the libraries as they are. That pass has no counts to compare, so run it with `DRY_RUN=true` and read its `remap` lines before you apply changes. Start over after you move to another Plex server, delete a library on purpose, or change to a Plex token that sees fewer libraries.
 
 ## One pass at a time
 

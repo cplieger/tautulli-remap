@@ -7,14 +7,15 @@ tautulli-remap reconnects your Tautulli watch history and statistics to the righ
 
 ## What it does
 
-tautulli-remap keeps your Tautulli history attached to your library, in four ways.
+tautulli-remap keeps your Tautulli history attached to your library.
 
-- Finds history entries pointing at a movie or show Plex no longer knows. On hold, so a pass fixes nothing.
+- Finds history entries for a movie or show no Plex library lists.
 - Matches each one by its TMDB, TVDB, IMDb or Plex metadata ID, then by title and year.
 - Fixes each matched show's seasons and episodes too.
+- Changes nothing when another Plex server answers or a library suddenly shrinks.
 - Previews every change by default, and backs up Tautulli first.
 
-It runs a pass on a timer you set, or only when you start one. [How tautulli-remap works](docs/how-it-works.md) explains the hold.
+It runs a pass on a timer you set, or only when you start one. [How tautulli-remap works](docs/how-it-works.md) explains each step.
 
 ## Who it is for
 
@@ -37,6 +38,9 @@ services:
     image: ghcr.io/cplieger/tautulli-remap:latest
     container_name: tautulli-remap
     restart: unless-stopped
+    # Run "sudo mkdir -p /opt/appdata/tautulli-remap && sudo chown 1000:1000 /opt/appdata/tautulli-remap"
+    # before the first start, or every pass fails. If .env sets PUID and PGID, use those numbers.
+    user: "${PUID:-1000}:${PGID:-1000}"
 
     # Put these four values in a .env file beside this file before the first start.
     environment:
@@ -46,12 +50,16 @@ services:
       - PLEX_TOKEN  # your Plex token, read from .env. Find it with https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/
       - "REMAP_INTERVAL=24h"  # a pass at start, then once a day. "off" waits for you to start each pass, see docs/configuration.md
       - "DRY_RUN=true"  # preview only. Set it to false to apply the changes
+
+    volumes:
+      - "/opt/appdata/tautulli-remap:/config"  # the Plex server it pinned and how many items each library held
 ```
 
 1. Create a folder named `tautulli-remap` and save the compose block above as `compose.yaml` in it.
-2. In Tautulli, open Settings, then Web Interface, and copy the API key.
-3. Find your Plex token with Plex's guide, [Finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/).
-4. Create a file named `.env` beside `compose.yaml` with these four lines:
+2. Create the folder for the state file and give it to the container user: `sudo mkdir -p /opt/appdata/tautulli-remap && sudo chown 1000:1000 /opt/appdata/tautulli-remap`. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`.
+3. In Tautulli, open Settings, then Web Interface, and copy the API key.
+4. Find your Plex token with Plex's guide, [Finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/).
+5. Create a file named `.env` beside `compose.yaml` with these four lines:
 
    ```sh
    TAUTULLI_URL=http://192.0.2.10:8181
@@ -61,15 +69,15 @@ services:
    ```
 
    Use the addresses you open Tautulli and Plex at from another device on your network, with `http://` and the port, not `localhost`.
-5. Run `docker compose up -d`.
+6. Run `docker compose up -d`.
 
-The first pass starts right away and only previews. Run `docker logs tautulli-remap`. While the first step is on hold, the pass logs `stale-key detection unavailable` and ends with a `scan complete` line whose counts after the entries read are zero. Once that step can answer, you see one `remap` line for each item it would fix, with its title, old key, new key and match method. If you see `failed to get history`, check the Tautulli address and API key.
+The first pass starts right away and only previews. Run `docker logs tautulli-remap`. You should see `pinned this Plex server`, then one `remap` line for each item it would fix, with its title, old key, new key and match method. The pass ends with a `scan complete` line. If you see `failed to get history`, check the Tautulli address and API key.
 
 ## Apply the changes
 
 When the `remap` lines look right, set `DRY_RUN=false` in `compose.yaml` and run `docker compose up -d` again. Before its first change, each pass asks Tautulli to back up its database. If that backup fails, the pass stops without changing anything.
 
-When two Plex items share a title and year, tautulli-remap does not guess between them. Unless a metadata ID matches, that entry stays as it is and gets a `no match` line in the log once the first step can tell which entries are stale. [How tautulli-remap works](docs/how-it-works.md) explains each match method.
+When two Plex items share a title and year, tautulli-remap does not guess between them. Unless a metadata ID matches, that entry stays as it is and gets a `no match` line in the log. [How tautulli-remap works](docs/how-it-works.md) explains each match method.
 
 After it updates history, it empties Tautulli's whole recently added list, because entries there can still point at old items. Tautulli's API cannot remove single entries. Tautulli fills the list again from Plex. A later pass finds nothing left to fix and changes nothing.
 
@@ -91,7 +99,11 @@ Settings are environment variables. The container reads them when it starts, so 
 | `TAUTULLI_API_KEY_FILE` | File holding the Tautulli API key, such as a Docker secret. It wins over `TAUTULLI_API_KEY` | _(unset)_ |
 | `PLEX_TOKEN_FILE` | File holding the Plex token, on the same terms as `TAUTULLI_API_KEY_FILE` | _(unset)_ |
 
-tautulli-remap needs no volume and opens no port. [Configuration](docs/configuration.md) covers the run modes, starting passes from your own scheduler, and reading the key and token from files.
+| Mount | Description |
+| --- | --- |
+| `/config` | `state.json`, the Plex server the app pinned and how many items each library listed at the last pass. Keep it across updates. |
+
+tautulli-remap opens no port. [Configuration](docs/configuration.md) covers the run modes, starting passes from your own scheduler, reading the key and token from files, and the state volume.
 
 ## Security
 
@@ -99,14 +111,16 @@ tautulli-remap opens no port, and connects out only to the Tautulli and Plex add
 
 ## Troubleshooting
 
-With `REMAP_INTERVAL` set to a duration, the container turns unhealthy when passes keep failing or have stopped. The lines below name the usual causes, and the next good pass makes it healthy again. With `REMAP_INTERVAL=off`, the container stays healthy even when a pass fails. Start the pass with `docker exec tautulli-remap /tautulli-remap trigger` instead, and read its exit code, 0 when the pass succeeded and 1 when it failed.
+With `REMAP_INTERVAL` set to a duration, the container turns unhealthy when passes keep failing or have stopped. The next good pass makes it healthy again. With `REMAP_INTERVAL=off`, the container stays healthy even when a pass fails. Start the pass with `docker exec tautulli-remap /tautulli-remap trigger` and read its exit code, 0 for success and 1 for failure.
 
 - The container restarts in a loop with `failed to load configuration`. `TAUTULLI_API_KEY` or `PLEX_TOKEN` did not reach it. Check `.env`, then run `docker compose up -d`.
 - The log says `failed to get history`. The Tautulli address or API key is wrong, or Tautulli is down.
-- The log says `stale-key detection unavailable`. Every pass logs it while the first step is on hold, and it is not a fault.
-- The log says `Plex refused the identity read or did not answer as Plex`. Every pass opens by asking your Plex server which server it is. That read was refused, or something other than Plex answered it, such as another web page or a redirect, which fails the pass. The `PLEX_URL` address or the `PLEX_TOKEN` is wrong.
-- The log says `cannot reach Plex`. The same identity read failed on the network, or Plex answered with a server error or stayed busy, so the pass fails. Plex is down or overloaded, or the container cannot reach `PLEX_URL`.
-- The log says `another remap pass is already running`. A pass started while another one ran, and was refused. Start it again once the first one ends.
+- The log says `Plex refused the identity read or did not answer as Plex`. `PLEX_URL` or `PLEX_TOKEN` is wrong, or something other than Plex answers at that address.
+- The log says `cannot reach Plex`. Plex is down or overloaded, or the container cannot reach `PLEX_URL`.
+- The log says `Plex answered as another server than the one this app pinned`. `PLEX_URL` reaches another Plex server. If you want that one, remove `state.json`.
+- The log says `a Plex library lists far fewer items than at the last pass` or `lists no items`. Check that its storage is mounted. If it shrank on purpose, remove `state.json`. Remove from Plex a library you keep empty.
+- The log says `cannot read the state file` or `cannot save the state file`. Remove a damaged `state.json`, or run the Quick start `chown` again. [The state file](docs/how-it-works.md#the-state-file) has more.
+- The log says `another remap pass is already running`. Start the pass again once the running one ends.
 
 ## Monitoring
 
@@ -115,7 +129,7 @@ tautulli-remap serves no metrics and ships no alert rules. With your own schedul
 ## Documentation
 
 - [How tautulli-remap works](docs/how-it-works.md) explains each pass and match method, for anyone asking why an item did or did not move.
-- [Configuration](docs/configuration.md) covers run modes, external schedulers and secret files.
+- [Configuration](docs/configuration.md) covers run modes, external schedulers, secret files and the state volume.
 - [Security](docs/hardening.md) covers credential handling, a hardened compose setup and what the image contains.
 - [Monitoring](docs/monitoring.md) says what tells you a pass failed, in each run mode.
 

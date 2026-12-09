@@ -55,17 +55,14 @@ func TestMarkerPath_is_the_apps_own_file_in_dev_shm(t *testing.T) {
 }
 
 // fakeServers answers as Tautulli and Plex at once: the identity read every
-// pass opens with, and one history row. No entry is stale, so a pass
-// succeeds with nothing to fix.
+// pass opens with, and an empty history, so a pass succeeds with nothing to
+// fix before it reads the library.
 func fakeServers(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Query().Get("cmd") == "get_history":
-			_, _ = w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":42,"title":"Movie","year":2020,"media_type":"movie","guid":""}]
-			}}}`))
+			_, _ = w.Write([]byte(`{"response":{"result":"success","data":{"recordsFiltered":0,"data":[]}}}`))
 		case r.URL.Path == "/":
 			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"test-machine"}}`))
 		default:
@@ -92,6 +89,10 @@ func TestDoTrigger_leaves_the_resident_health_file_alone(t *testing.T) {
 	if _, err := os.Stat(lock); errors.Is(err, fs.ErrNotExist) {
 		t.Cleanup(func() { _ = os.Remove(lock) })
 	}
+
+	savedState := statePath
+	t.Cleanup(func() { statePath = savedState })
+	statePath = filepath.Join(t.TempDir(), "state.json")
 
 	saved := markerPath
 	t.Cleanup(func() { markerPath = saved })
@@ -171,6 +172,7 @@ func TestRunResident_keeps_the_health_file_while_it_runs_and_removes_it_at_shutd
 				t.Fatalf("Setup: %v", err)
 			}
 			orch.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+			orch.StatePath = filepath.Join(t.TempDir(), "state.json")
 			marker := filepath.Join(t.TempDir(), "tautulli-remap.healthy")
 
 			ctx, cancel := context.WithCancel(t.Context())

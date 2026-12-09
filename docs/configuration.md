@@ -1,6 +1,6 @@
 # Configuration
 
-This page covers the run modes, starting passes from your own scheduler, and reading the API key and token from files. Every setting and its default is in the README's [Configuration reference](../README.md#configuration-reference).
+This page covers the run modes, starting passes from your own scheduler, reading the API key and token from files, and the state volume. Every setting and its default is in the README's [Configuration reference](../README.md#configuration-reference).
 
 ## Run modes
 
@@ -21,10 +21,10 @@ The command waits for the pass and exits with its result, as listed in [Health a
 To run one pass and leave no container running, start a one-off container from the folder that holds `.env`:
 
 ```sh
-docker run --rm --env-file .env ghcr.io/cplieger/tautulli-remap:latest trigger
+docker run --rm --env-file .env --user 1000:1000 -v /opt/appdata/tautulli-remap:/config ghcr.io/cplieger/tautulli-remap:latest trigger
 ```
 
-It previews only, because `DRY_RUN` defaults to `true`. Add `-e DRY_RUN=false` before the image name to apply the changes.
+It previews only, because `DRY_RUN` defaults to `true`. Add `-e DRY_RUN=false` before the image name to apply the changes. It uses the same [state volume](#the-state-volume) as the example compose file, so its checks compare against the same saved values. If your `.env` sets `PUID` and `PGID`, use those numbers in `--user`.
 
 ## Start passes from your own scheduler
 
@@ -58,6 +58,14 @@ The container stays healthy whatever a pass's result, and your scheduler reads e
 With a compose secret named `tautulli_api_key`, set `TAUTULLI_API_KEY_FILE=/run/secrets/tautulli_api_key`, as [Secrets in files](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) shows.
 
 A plain `TAUTULLI_API_KEY` or `PLEX_TOKEN` that holds only spaces is accepted. The app logs a warning at start, because Tautulli or Plex will reject it.
+
+## The state volume
+
+tautulli-remap keeps its state file at `/config/state.json`, so map a host folder to `/config` and keep it across updates. The container user must own that folder. With the example compose file, run `sudo mkdir -p /opt/appdata/tautulli-remap && sudo chown 1000:1000 /opt/appdata/tautulli-remap` before the first start. If your `.env` sets `PUID` and `PGID`, use those numbers instead of `1000`. Without a folder the app can write, every pass fails with `cannot save the state file; check that the /config volume is writable`.
+
+With a named Docker volume instead of a host folder, leave out the `user:` line. The image's `/config` folder belongs to the image's own user, so a new named volume starts writable for it.
+
+To reset the pinned server and the saved library counts, remove `state.json` from that folder, as [Start over](how-it-works.md#start-over) describes.
 
 ## Other settings
 

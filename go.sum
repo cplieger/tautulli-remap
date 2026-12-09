@@ -1,5 +1,7 @@
 github.com/cplieger/go/envx/v3 v3.0.0-dev.4 h1:vipOHBfGI/B0DAAcviDw88ncjmNUyOWAYcXs6k0rUpU=
 github.com/cplieger/go/envx/v3 v3.0.0-dev.4/go.mod h1:qPmMXY/VIubI4ll+/AG5cE04oA45x46k0jaCtl3i7QQ=
+github.com/cplieger/go/filesafe v1.3.0-dev.1 h1:WzYqbiFbzgGuIfRRtS6pzO5Ar88XWx8ajjrPqH5cYbM=
+github.com/cplieger/go/filesafe v1.3.0-dev.1/go.mod h1:ji4TnJD8S8kgKelJlCQxlHyX0UXQGTW1ylSBqH5xqhI=
 github.com/cplieger/go/health/v2 v2.1.0-dev.2 h1:YSQcvQQQHXxlqHpAgkRM1QI/9CL0AkZLhOm3mIyzxH4=
 github.com/cplieger/go/health/v2 v2.1.0-dev.2/go.mod h1:X9I5HLjT+ENlg61hNPZWNDldiW3wXPG3anNmcBRNPPM=
 github.com/cplieger/go/httpclient/v2 v2.0.0-dev.2 h1:qiwhVcoFBGllHQ6TdHu08m8ibrIm0DAvPedE3QSuVXM=

@@ -1,12 +1,15 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +25,7 @@ import (
 	"github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"
+	"github.com/cplieger/tautulli-remap/internal/state"
 	"github.com/cplieger/tautulli-remap/internal/tautulli"
 )
 
@@ -74,6 +78,7 @@ func TestRun_EmptyHistorySucceeds(t *testing.T) {
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true})
 	o.PaginationDelay = time.Millisecond
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 	ok := o.Run(t.Context())
 	if !ok {
 		t.Error("Run() = false, want true over an empty history (no entry to read is not a failure)")
@@ -119,6 +124,7 @@ func newOrch(t *testing.T, cfg *config.Config) *Orchestrator {
 	o := New(pc, tc, cfg)
 	o.PaginationDelay = time.Millisecond
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 	return o
 }
 
@@ -341,26 +347,26 @@ func TestCollectTautulliItems_CancelDuringPagination(t *testing.T) {
 	}
 }
 
-// TestFindStaleKeys_ClaimsNoAbsence pins the missing stale signal: no by-key
-// Plex answer witnesses an absent item, so every history key stays off the
-// remap path until a complete section walk can answer for it. The warning is
-// the only sign an operator gets that the step is inert, so it is pinned here
-// too (docs/monitoring.md documents the line).
-func TestFindStaleKeys_ClaimsNoAbsence(t *testing.T) {
-	buf := captureLogs(t)
+// TestFindStaleKeys pins detection: a history key the library listed is not
+// stale, and an unlisted movie or show key is.
+func TestFindStaleKeys(t *testing.T) {
 	items := map[string]remap.TautulliEntry{
-		"42":  {Title: textsafe.NewUntrusted("Still held"), MediaType: remap.Movie},
-		"999": {Title: textsafe.NewUntrusted("Answered 404"), MediaType: remap.Movie},
+		"42": {Title: textsafe.NewUntrusted("Listed"), MediaType: remap.Movie},
+		"99": {Title: textsafe.NewUntrusted("Gone movie"), MediaType: remap.Movie},
+		"10": {Title: textsafe.NewUntrusted("Gone show"), MediaType: remap.Show},
 	}
-	if stale := findStaleKeys(items); len(stale) != 0 {
-		t.Errorf("findStaleKeys = %v, want none (no by-key answer proves an item is gone)", stale)
+	held := map[string]struct{}{"42": {}, "7": {}}
+	stale := findStaleKeys(items, held)
+	if _, ok := stale["42"]; ok {
+		t.Error("stale holds 42, a key the library listed")
 	}
-	out := buf.String()
-	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "stale-key detection unavailable") {
-		t.Errorf("every pass must log the stale-key detection unavailable warning at WARN; got log:\n%s", out)
+	for _, key := range []string{"99", "10"} {
+		if _, ok := stale[key]; !ok {
+			t.Errorf("stale lacks %s, a key no library listed", key)
+		}
 	}
-	if !strings.Contains(out, fmt.Sprintf("history_items=%d", len(items))) {
-		t.Errorf("the warning must carry history_items=%d; got log:\n%s", len(items), out)
+	if len(stale) != 2 {
+		t.Errorf("stale = %v, want exactly 99 and 10", stale)
 	}
 }
 
@@ -678,66 +684,475 @@ func TestClearRecentlyAdded_HTTPError(t *testing.T) {
 	}
 }
 
-// TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite pins the rule this port
-// installs: Plex answering 404 for a history key is no evidence the item is
-// gone, because a proxy or a wrong base URL answers a by-key read the same
-// way. The pass asks Plex nothing by key, writes nothing to Tautulli, and
-// still reports success. The Plex section, listing and 404 arms are served so
-// the test goes red if a pass ever puts a key on the remap path again.
-func TestRun_MakesNoByKeyPlexReadAndNoTautulliWrite(t *testing.T) {
-	var mu sync.Mutex
-	var cmds []string
-	var byKeyReads int
+// --- Run: detection and its guards, a whole pass against fakes ---
+
+// Fixtures for whole passes. staleHistory is one watched movie whose old key,
+// 100, no fixture library lists; heldHistory is one the movie listing holds.
+const (
+	staleHistory = `{"response":{"result":"success","data":{"recordsFiltered":1,"data":[
+		{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]}}}`
+	heldHistory = `{"response":{"result":"success","data":{"recordsFiltered":1,"data":[
+		{"rating_key":200,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]}}}`
+	moviesAndShowsList = `{"MediaContainer":{"Directory":[
+		{"key":"1","title":"Movies","type":"movie"},{"key":"2","title":"TV Shows","type":"show"}]}}`
+	showsOnlyList = `{"MediaContainer":{"Directory":[{"key":"2","title":"TV Shows","type":"show"}]}}`
+	showListing   = `{"MediaContainer":{"totalSize":1,"size":1,"Metadata":[
+		{"title":"Some Show","ratingKey":"400","year":2010,"guid":"plex://show/s","Guid":[{"id":"tvdb://4242"}]}]}}`
+	emptyListing = `{"MediaContainer":{"totalSize":0,"size":0}}`
+)
+
+// movieListing is a section listing of n movies, n at least 1, the first of
+// them the item staleHistory's movie now lives at (key 200, the same GUID).
+func movieListing(n int) string {
+	rows := []string{`{"title":"Stale Movie","ratingKey":"200","year":2020,"guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}`}
+	for i := 1; i < n; i++ {
+		rows = append(rows, fmt.Sprintf(`{"title":"Filler %d","ratingKey":"%d","year":2001,"Guid":[{"id":"imdb://tt%07d"}]}`,
+			i, 300+i, 5000+i))
+	}
+	return fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, n, n, strings.Join(rows, ","))
+}
+
+// passFake records what one pass sent: every Tautulli command in order, each
+// metadata update's parameters, and the Plex by-key reads.
+type passFake struct {
+	cmds       []string
+	updates    []url.Values
+	byKeyReads int
+	mu         sync.Mutex
+}
+
+// passServer serves a whole pass: history answers get_history, every other
+// Tautulli command succeeds, sections is Plex's library list, and listings
+// holds each section key's item listing.
+func passServer(t *testing.T, history, sections string, listings map[string]string) (*passFake, *config.Config) {
+	t.Helper()
+	f := &passFake{}
 	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		cmd := r.URL.Query().Get("cmd")
-		mu.Lock()
+		f.mu.Lock()
 		if cmd != "" {
-			cmds = append(cmds, cmd)
+			f.cmds = append(f.cmds, cmd)
+		}
+		if cmd == "update_metadata_details" {
+			f.updates = append(f.updates, r.URL.Query())
 		}
 		if strings.Contains(r.URL.Path, "/library/metadata/") {
-			byKeyReads++
+			f.byKeyReads++
 		}
-		mu.Unlock()
+		f.mu.Unlock()
+		rest, underSections := strings.CutPrefix(r.URL.Path, "/library/sections/")
+		section, isAll := strings.CutSuffix(rest, "/all")
+		isListing := underSections && isAll
 		switch {
 		case cmd == "get_history":
-			w.Write([]byte(`{"response":{"result":"success","data":{
-				"recordsFiltered":1,
-				"data":[{"rating_key":100,"title":"Stale Movie","year":2020,"media_type":"movie","guid":"imdb://tt1111111"}]
-			}}}`))
+			w.Write([]byte(history))
 		case cmd != "":
 			w.Write([]byte(`{"response":{"result":"success"}}`))
-		case strings.Contains(r.URL.Path, "/library/metadata/"):
-			w.Header().Set("X-Plex-Protocol", "1.0")
-			w.WriteHeader(http.StatusNotFound)
-		case strings.HasSuffix(r.URL.Path, "/library/sections"):
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`))
-		case strings.Contains(r.URL.Path, "/sections/1/all"):
-			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
-				{"title":"Stale Movie","ratingKey":"200","year":2020,
-				 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
-			]}}`))
+		case r.URL.Path == "/library/sections":
+			w.Write([]byte(sections))
+		case isListing && listings[section] != "":
+			w.Write([]byte(listings[section]))
 		default:
-			w.Write([]byte(`{}`))
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	cfg.DryRun = false
+	return f, cfg
+}
+
+// assertNoTautulliWrite fails the test if the pass sent a backup or any write.
+func (f *passFake) assertNoTautulliWrite(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, cmd := range []string{"backup_db", "update_metadata_details", "delete_recently_added"} {
+		if slices.Contains(f.cmds, cmd) {
+			t.Errorf("Tautulli commands = %v, want no %s from a refused pass", f.cmds, cmd)
+		}
+	}
+}
+
+// savedState writes a state file in the documented format and returns its
+// path and bytes.
+func savedState(t *testing.T, machineID, libraries string) (path string, data []byte) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "state.json")
+	data = fmt.Appendf(nil, `{"machine_identifier":%q,"libraries":%s}`, machineID, libraries)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write state file: %v", err)
+	}
+	return path, data
+}
+
+// assertFileUnchanged fails the test if path no longer holds want.
+func assertFileUnchanged(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("state file = %s, want it left as %s", got, want)
+	}
+}
+
+// TestRun_RefusesAnotherServer pins the server pin: Plex answering with
+// another machine identifier than the saved one stops the pass before step 1,
+// so Tautulli hears nothing, and the log names both servers and the file to
+// remove.
+func TestRun_RefusesAnotherServer(t *testing.T) {
+	buf := captureLogs(t)
+	f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(1)})
+	orch := newOrch(t, cfg)
+	path, before := savedState(t, "other-machine", `{"1":{"title":"Movies","items":1}}`)
+	orch.StatePath = path
+
+	if orch.Run(t.Context()) {
+		t.Error("Run() = true, want false when Plex answered as another server")
+	}
+	f.mu.Lock()
+	if len(f.cmds) != 0 {
+		t.Errorf("Tautulli commands = %v, want none: the pin check precedes step 1", f.cmds)
+	}
+	f.mu.Unlock()
+	out := buf.String()
+	for _, want := range []string{"Plex answered as another server", "pinned=other-machine", "answered=test-machine", "state.json"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q; log:\n%s", want, out)
+		}
+	}
+	assertFileUnchanged(t, path, before)
+}
+
+// TestRun_RefusesALibraryReadEmpty pins the empty case of the size guard: a
+// library that lists no rows, recorded or not, or a recorded library gone from
+// Plex's library list, stops the pass before any backup or write, logs why and
+// what clears it, and records no count.
+func TestRun_RefusesALibraryReadEmpty(t *testing.T) {
+	const recorded = `{"1":{"title":"Movies","items":5},"2":{"title":"TV Shows","items":1}}`
+	emptyLogs := []string{
+		"Plex library lists no items", "library=Movies", "key=1",
+		"a Plex movie or show library lists no items",
+	}
+	cases := []struct {
+		name     string
+		sections string
+		listings map[string]string
+		recorded string // "" for a first pass with no state file
+		wantLogs []string
+	}{
+		{
+			name: "a recorded library lists no rows", sections: moviesAndShowsList,
+			listings: map[string]string{"1": emptyListing, "2": showListing},
+			recorded: recorded, wantLogs: append([]string{"last_items=5"}, emptyLogs...),
+		},
+		{
+			name: "a recorded library is gone from the list", sections: showsOnlyList,
+			listings: map[string]string{"2": showListing}, recorded: recorded,
+			wantLogs: []string{
+				"Plex library shrank since the last pass", "library=Movies", "key=1", "last_items=5", "now_items=0",
+				"a Plex library lists far fewer items than at the last pass", "state.json",
+			},
+		},
+		{
+			name: "a first pass meets a library that lists no rows", sections: moviesAndShowsList,
+			listings: map[string]string{"1": emptyListing, "2": showListing}, wantLogs: emptyLogs,
+		},
+		{
+			name: "the only library lists no rows", sections: moviesSectionList,
+			listings: map[string]string{"1": emptyListing},
+			recorded: `{"1":{"title":"Movies","items":5}}`, wantLogs: emptyLogs,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureLogs(t)
+			f, cfg := passServer(t, staleHistory, tc.sections, tc.listings)
+			orch := newOrch(t, cfg)
+			var before []byte
+			if tc.recorded != "" {
+				orch.StatePath, before = savedState(t, "test-machine", tc.recorded)
+			}
+
+			if orch.Run(t.Context()) {
+				t.Error("Run() = true, want false when a library reads empty")
+			}
+			f.assertNoTautulliWrite(t)
+			out := buf.String()
+			for _, want := range tc.wantLogs {
+				if !strings.Contains(out, want) {
+					t.Errorf("log lacks %q; log:\n%s", want, out)
+				}
+			}
+			if tc.recorded != "" {
+				assertFileUnchanged(t, orch.StatePath, before)
+				return
+			}
+			got, err := state.Load(t.Context(), orch.StatePath)
+			if err != nil {
+				t.Fatalf("state.Load: %v", err)
+			}
+			if got.MachineIdentifier != "test-machine" || len(got.Libraries) != 0 {
+				t.Errorf("state = %+v, want the pin and no library count", got)
+			}
+		})
+	}
+}
+
+// TestRun_EmptyHistoryPinsTheServer pins the pin on first contact: a pass
+// with nothing in its history still records the server that answered, so a
+// later pass that meets another server stops before step 1.
+func TestRun_EmptyHistoryPinsTheServer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	first := New(&fakePlex{}, &fakeTautulli{}, &config.Config{DryRun: true})
+	first.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	first.StatePath = path
+
+	if !first.Run(t.Context()) {
+		t.Fatal("Run() = false, want true over an empty history")
+	}
+	got, err := state.Load(t.Context(), path)
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if got.MachineIdentifier != "test-machine" {
+		t.Fatalf("pinned machine_identifier = %q, want test-machine", got.MachineIdentifier)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state file: %v", err)
+	}
+
+	tc := &countingTautulli{}
+	later := New(&otherServerPlex{}, tc, &config.Config{DryRun: true})
+	later.RunLockPath = first.RunLockPath
+	later.StatePath = path
+	if later.Run(t.Context()) {
+		t.Error("Run() = true, want false when another server answers after the pin")
+	}
+	if n := tc.calls.Load(); n != 0 {
+		t.Errorf("Tautulli history reads = %d, want 0: the pin check precedes step 1", n)
+	}
+	assertFileUnchanged(t, path, before)
+}
+
+// otherServerPlex answers its identity read as another server than fakePlex.
+type otherServerPlex struct{ fakePlex }
+
+func (*otherServerPlex) Identity(_ context.Context) (string, error) { return "other-machine", nil }
+
+// countingTautulli counts history reads.
+type countingTautulli struct {
+	fakeTautulli
+	calls atomic.Int32
+}
+
+func (c *countingTautulli) GetHistory(ctx context.Context, params url.Values) (*tautulli.HistoryPage, error) {
+	c.calls.Add(1)
+	return c.fakeTautulli.GetHistory(ctx, params)
+}
+
+// TestRun_SecondReadListingTheKeyChangesNothing pins the second read before
+// the first change: a key the first walk missed but the second lists is left
+// alone, with no backup and no write.
+func TestRun_SecondReadListingTheKeyChangesNothing(t *testing.T) {
+	const withStaleKey = `{"MediaContainer":{"totalSize":2,"size":2,"Metadata":[
+		{"title":"Stale Movie","ratingKey":"200","year":2020,"guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]},
+		{"title":"Stale Movie","ratingKey":"100","year":2020,"guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}]}}`
+	var reads atomic.Int32
+	var mu sync.Mutex
+	var cmds []string
+	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cmd := r.URL.Query().Get("cmd")
+		switch {
+		case cmd == "get_history":
+			w.Write([]byte(staleHistory))
+		case cmd != "":
+			mu.Lock()
+			cmds = append(cmds, cmd)
+			mu.Unlock()
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		case r.URL.Path == "/library/sections":
+			w.Write([]byte(moviesSectionList))
+		case r.URL.Path == "/library/sections/1/all":
+			if reads.Add(1) == 1 {
+				w.Write([]byte(movieListing(1)))
+				return
+			}
+			w.Write([]byte(withStaleKey))
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 	cfg.DryRun = false
 	orch := newOrch(t, cfg)
+
 	if !orch.Run(t.Context()) {
-		t.Fatal("Run() = false, want true (a pass with no absence signal has nothing to fix and has not failed)")
+		t.Fatal("Run() = false, want true (a key Plex still lists is not a failure)")
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("section reads = %d, want 2 (the walk and the read before the first change)", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if byKeyReads != 0 {
-		t.Errorf("by-key Plex reads = %d, want 0: a by-key answer cannot witness an absent item, so the pass must not ask", byKeyReads)
+	if len(cmds) != 0 {
+		t.Errorf("Tautulli commands = %v, want no backup or write for a key the second read lists", cmds)
 	}
-	for _, c := range cmds {
-		if c == "update_metadata_details" {
-			t.Error("update_metadata_details called: a Plex 404 rewrote live Tautulli history")
+}
+
+// TestRun_RefusesALibraryFarSmaller pins the shrink boundary the docs state:
+// a library recorded at 10 items that now lists 4 stops the pass, and one
+// that lists 5 passes the guard and is recorded at 5.
+func TestRun_RefusesALibraryFarSmaller(t *testing.T) {
+	const recorded = `{"1":{"title":"Movies","items":10}}`
+	t.Run("10 to 4 stops", func(t *testing.T) {
+		f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(4)})
+		orch := newOrch(t, cfg)
+		path, before := savedState(t, "test-machine", recorded)
+		orch.StatePath = path
+
+		if orch.Run(t.Context()) {
+			t.Error("Run() = true, want false when a library fell from 10 items to 4")
 		}
-		if c == "backup_db" {
-			t.Error("backup_db called: a pass with no mapping to apply must not spend a backup")
+		f.assertNoTautulliWrite(t)
+		assertFileUnchanged(t, path, before)
+	})
+	t.Run("10 to 5 passes", func(t *testing.T) {
+		f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(5)})
+		orch := newOrch(t, cfg)
+		path, _ := savedState(t, "test-machine", recorded)
+		orch.StatePath = path
+
+		if !orch.Run(t.Context()) {
+			t.Fatal("Run() = false, want true when a library fell from 10 items to 5")
 		}
+		f.mu.Lock()
+		if !slices.Contains(f.cmds, "update_metadata_details") {
+			t.Errorf("Tautulli commands = %v, want the stale key remapped", f.cmds)
+		}
+		f.mu.Unlock()
+		got, err := state.Load(t.Context(), path)
+		if err != nil {
+			t.Fatalf("state.Load: %v", err)
+		}
+		if got.Libraries["1"].Items != 5 {
+			t.Errorf("recorded items = %d, want 5 (the new baseline)", got.Libraries["1"].Items)
+		}
+	})
+}
+
+// TestRun_RemapsAStaleKeyEndToEnd pins a normal pass: a history key no library
+// lists is matched by GUID to the item that holds it now, the backup comes
+// before the write, the recently-added clear after it, and the state file
+// records the server and the library. A first pass and a pinned one behave
+// the same.
+func TestRun_RemapsAStaleKeyEndToEnd(t *testing.T) {
+	cases := []struct {
+		name  string
+		state func(t *testing.T) string
+	}{
+		{name: "first pass with no state file", state: func(t *testing.T) string {
+			return filepath.Join(t.TempDir(), "state.json")
+		}},
+		{name: "pass against the pinned server", state: func(t *testing.T) string {
+			path, _ := savedState(t, "test-machine", `{"1":{"title":"Movies","items":1}}`)
+			return path
+		}},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(1)})
+			orch := newOrch(t, cfg)
+			orch.StatePath = tc.state(t)
+
+			if !orch.Run(t.Context()) {
+				t.Fatal("Run() = false, want true (one stale key, matched and written)")
+			}
+			f.mu.Lock()
+			wantCmds := []string{"get_history", "backup_db", "update_metadata_details", "delete_recently_added"}
+			if !slices.Equal(f.cmds, wantCmds) {
+				t.Errorf("Tautulli commands = %v, want %v", f.cmds, wantCmds)
+			}
+			if len(f.updates) != 1 {
+				f.mu.Unlock()
+				t.Fatalf("metadata updates = %d, want 1", len(f.updates))
+			}
+			u := f.updates[0]
+			f.mu.Unlock()
+			if u.Get("old_rating_key") != "100" || u.Get("new_rating_key") != "200" || u.Get("media_type") != "movie" {
+				t.Errorf("update parameters = %v, want old_rating_key=100 new_rating_key=200 media_type=movie", u)
+			}
+			got, err := state.Load(t.Context(), orch.StatePath)
+			if err != nil {
+				t.Fatalf("state.Load: %v", err)
+			}
+			if got.MachineIdentifier != "test-machine" {
+				t.Errorf("pinned machine_identifier = %q, want test-machine", got.MachineIdentifier)
+			}
+			want := map[string]state.Library{"1": {Title: "Movies", Items: 1}}
+			if !maps.Equal(got.Libraries, want) {
+				t.Errorf("recorded libraries = %v, want %v", got.Libraries, want)
+			}
+		})
+	}
+}
+
+// TestRun_HeldKeyIsNotStale pins that a key the library lists is left alone,
+// and that detection never asks Plex about a key by itself: a by-key answer
+// cannot witness an absent item.
+func TestRun_HeldKeyIsNotStale(t *testing.T) {
+	f, cfg := passServer(t, heldHistory, moviesSectionList, map[string]string{"1": movieListing(1)})
+	orch := newOrch(t, cfg)
+
+	if !orch.Run(t.Context()) {
+		t.Fatal("Run() = false, want true (nothing stale is not a failure)")
+	}
+	f.assertNoTautulliWrite(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.byKeyReads != 0 {
+		t.Errorf("by-key Plex reads = %d, want 0", f.byKeyReads)
+	}
+}
+
+// TestRun_StateFileFaults pins the two state file faults: a file that does not
+// decode fails the pass and is kept as the operator's evidence, and a file
+// that cannot be saved fails the pass before any backup or write.
+func TestRun_StateFileFaults(t *testing.T) {
+	t.Run("a corrupt file is kept", func(t *testing.T) {
+		buf := captureLogs(t)
+		f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(1)})
+		orch := newOrch(t, cfg)
+		path := filepath.Join(t.TempDir(), "state.json")
+		corrupt := []byte(`{"machine_identifier":`)
+		if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+			t.Fatalf("write state file: %v", err)
+		}
+		orch.StatePath = path
+
+		if orch.Run(t.Context()) {
+			t.Error("Run() = true, want false over a corrupt state file")
+		}
+		f.assertNoTautulliWrite(t)
+		if out := buf.String(); !strings.Contains(out, "cannot read the state file") {
+			t.Errorf("log lacks the read failure; log:\n%s", out)
+		}
+		assertFileUnchanged(t, path, corrupt)
+	})
+	t.Run("a file that cannot be saved", func(t *testing.T) {
+		buf := captureLogs(t)
+		f, cfg := passServer(t, staleHistory, moviesSectionList, map[string]string{"1": movieListing(1)})
+		orch := newOrch(t, cfg)
+		orch.StatePath = filepath.Join(t.TempDir(), "missing", "state.json")
+
+		if orch.Run(t.Context()) {
+			t.Error("Run() = true, want false when the state file cannot be saved")
+		}
+		f.assertNoTautulliWrite(t)
+		if out := buf.String(); !strings.Contains(out, "cannot save the state file") {
+			t.Errorf("log lacks the save failure; log:\n%s", out)
+		}
+	})
 }
 
 // TestRun_PlexIdentityFailureFailsThePass pins the identity read that opens
@@ -833,7 +1248,6 @@ func TestRun_PlexIdentityFailureFailsThePass(t *testing.T) {
 // the item staleMovie matches by metadata ID or an unrelated one.
 const (
 	moviesSectionList = `{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}`
-	noSectionList     = `{"MediaContainer":{"Directory":[]}}`
 	matchingMovieRow  = `{"MediaContainer":{"totalSize":1,"Metadata":[
 		{"title":"Stale Movie","ratingKey":"200","year":2020,
 		 "guid":"plex://movie/x","Guid":[{"id":"imdb://tt1111111"}]}
@@ -844,12 +1258,23 @@ const (
 	]}}`
 )
 
-// staleMovie is the stale set these tests hand to remapStale directly, since
-// step 2 witnesses no absence and reaches it with nothing (findStaleKeys).
+// staleMovie is the stale set these tests hand to remapStale directly: a
+// movie whose old key, 100, the fixture library does not list.
 func staleMovie() map[string]remap.TautulliEntry {
 	return map[string]remap.TautulliEntry{
 		"100": {Title: textsafe.NewUntrusted("Stale Movie"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt1111111"},
 	}
+}
+
+// libraryIndex reads orch's Plex library as a pass does, for the tests that
+// hand remapStale a stale set directly.
+func libraryIndex(t *testing.T, orch *Orchestrator) remap.Index {
+	t.Helper()
+	idx, ok := orch.buildIndex(t.Context())
+	if !ok {
+		t.Fatal("buildIndex ok = false, want the fixture library read")
+	}
+	return idx
 }
 
 // remapStaleServer serves the given Plex section list and item listing, and
@@ -887,7 +1312,7 @@ func TestRemapStale_MatchedItemIsRemapped(t *testing.T) {
 	orch := newOrch(t, cfg)
 	stale := staleMovie()
 
-	if !orch.remapStale(t.Context(), stale, len(stale)) {
+	if !orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
 		t.Fatal("remapStale() = false, want true (the one update landed and none failed)")
 	}
 	mu.Lock()
@@ -910,7 +1335,7 @@ func TestRemapStale_ShutdownDuringRemapReturnsFalse(t *testing.T) {
 		"100": {Title: textsafe.NewUntrusted("Test"), Year: "2020", MediaType: remap.Movie, GUID: "imdb://tt0001"},
 	}
 
-	if o.remapStale(ctx, stale, len(stale)) {
+	if o.remapStale(ctx, libraryIndex(t, o), stale, len(stale)) {
 		t.Error("remapStale() = true, want false when a shutdown cancelled the pass during the remap phase")
 	}
 }
@@ -955,7 +1380,7 @@ func TestRemapStale_BackupFailureAborts(t *testing.T) {
 			orch := newOrch(t, cfg)
 			stale := staleMovie()
 
-			if orch.remapStale(t.Context(), stale, len(stale)) {
+			if orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
 				t.Error("remapStale() = true, want false when backup_db failed in live mode (no recovery point)")
 			}
 			mu.Lock()
@@ -992,29 +1417,13 @@ func TestRemapStale_UnmatchedSkipsBackup(t *testing.T) {
 	orch := newOrch(t, cfg)
 	stale := staleMovie()
 
-	if !orch.remapStale(t.Context(), stale, len(stale)) {
+	if !orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
 		t.Fatal("remapStale() = false, want true (an unmatched stale item is not a failure)")
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if backupCalled {
 		t.Error("backup_db called with zero mappings ready; the gate must skip it")
-	}
-}
-
-// TestRemapStale_EmptyPlexIndexAborts pins the index guard: an index holding
-// nothing cannot match, and matching against it would read as a library that
-// lost every item.
-func TestRemapStale_EmptyPlexIndexAborts(t *testing.T) {
-	cfg := remapStaleServer(t, noSectionList, matchingMovieRow, func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"response":{"result":"success"}}`))
-	})
-	cfg.DryRun = true
-	orch := newOrch(t, cfg)
-	stale := staleMovie()
-
-	if orch.remapStale(t.Context(), stale, len(stale)) {
-		t.Error("remapStale() = true, want false when the Plex library index is empty")
 	}
 }
 
@@ -1087,7 +1496,7 @@ func TestRemapStale_FailingPassReportsFailure(t *testing.T) {
 			cfg.DryRun = false
 			orch := newOrch(t, cfg)
 
-			if orch.remapStale(t.Context(), stale, len(stale)) {
+			if orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
 				t.Error("remapStale() = true, want false: this pass did not finish the work it started")
 			}
 		})
@@ -1133,7 +1542,7 @@ func TestRemapStale_AmbiguousShowIsReportedUnmatched(t *testing.T) {
 		},
 	}
 
-	if !orch.remapStale(t.Context(), stale, len(stale)) {
+	if !orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
 		t.Fatal("remapStale() = false, want true (a stale item left unmatched is not a failure)")
 	}
 	mu.Lock()
@@ -1144,6 +1553,51 @@ func TestRemapStale_AmbiguousShowIsReportedUnmatched(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, `msg="no match"`) || !strings.Contains(out, "key=10") {
 		t.Errorf("the withheld show must be reported unmatched with its old key; log:\n%s", out)
+	}
+}
+
+// TestRemapStale_ShowPlexStillHoldsIsLeftAlone pins what a self-resolution
+// means: Plex's episode GUID search naming the stale key itself says Plex
+// holds that show, so its same-title, same-year twin is never written in.
+func TestRemapStale_ShowPlexStillHoldsIsLeftAlone(t *testing.T) {
+	var mu sync.Mutex
+	var cmds []string
+	cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("cmd") != "":
+			mu.Lock()
+			cmds = append(cmds, r.URL.Query().Get("cmd"))
+			mu.Unlock()
+			w.Write([]byte(`{"response":{"result":"success"}}`))
+		case strings.HasSuffix(r.URL.Path, "/library/sections"):
+			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"1","title":"TV 4K","type":"show"}]}}`))
+		case strings.Contains(r.URL.Path, "/sections/1/all"):
+			w.Write([]byte(`{"MediaContainer":{"totalSize":1,"Metadata":[
+				{"title":"Twin Show","ratingKey":"41","year":2010,"guid":"plex://show/twin","Guid":[{"id":"tvdb://41"}]}
+			]}}`))
+		case r.URL.Path == "/library/all":
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"40"}]}}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	})
+	cfg.DryRun = false
+	cfg.FallbackTitleYear = true
+	orch := newOrch(t, cfg)
+	stale := map[string]remap.TautulliEntry{
+		"40": {
+			Title: textsafe.NewUntrusted("Twin Show"), Year: "2010", MediaType: remap.Show,
+			EpisodeGUIDs: []string{"plex://episode/e1"},
+		},
+	}
+
+	if !orch.remapStale(t.Context(), libraryIndex(t, orch), stale, len(stale)) {
+		t.Fatal("remapStale() = false, want true (a show Plex holds is not a failure)")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cmds) != 0 {
+		t.Errorf("Tautulli commands = %v, want none: Plex still holds show 40", cmds)
 	}
 }
 
@@ -1266,10 +1720,12 @@ func TestRun_LiveNoWorkSkipsBackup(t *testing.T) {
 	}
 }
 
-// TestBuildIndex_RefusesAnIncompleteLibrary pins both abort arms of the index
-// build: a section that failed to load (the partial index could false-match a
-// same-title twin from another section) and a library that indexed nothing.
-func TestBuildIndex_RefusesAnIncompleteLibrary(t *testing.T) {
+// TestReadLibrary_RefusesAnIncompleteLibrary pins both abort arms of the
+// library read: a section that failed to load (the partial index could
+// false-match a same-title twin from another section) and a library that
+// indexed nothing.
+func TestReadLibrary_RefusesAnIncompleteLibrary(t *testing.T) {
+	pinned := state.State{MachineIdentifier: "test-machine"}
 	t.Run("failed section", func(t *testing.T) {
 		cfg := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
@@ -1290,8 +1746,8 @@ func TestBuildIndex_RefusesAnIncompleteLibrary(t *testing.T) {
 			}
 		})
 		orch := newOrch(t, cfg)
-		if _, ok := orch.buildIndex(t.Context()); ok {
-			t.Error("buildIndex ok = true, want false when a section fetch failed (a partial index must not be matched against)")
+		if _, ok := orch.readLibrary(t.Context(), pinned); ok {
+			t.Error("readLibrary ok = true, want false when a section fetch failed (a partial index must not be matched against)")
 		}
 	})
 	t.Run("empty library", func(t *testing.T) {
@@ -1303,8 +1759,8 @@ func TestBuildIndex_RefusesAnIncompleteLibrary(t *testing.T) {
 			w.Write([]byte(`{}`))
 		})
 		orch := newOrch(t, cfg)
-		if _, ok := orch.buildIndex(t.Context()); ok {
-			t.Error("buildIndex ok = true, want false when nothing indexed")
+		if _, ok := orch.readLibrary(t.Context(), pinned); ok {
+			t.Error("readLibrary ok = true, want false when nothing indexed")
 		}
 	})
 }
@@ -1475,6 +1931,7 @@ func TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure(t *testing.T) {
 
 	o := New(&fakePlex{}, &fakeTautulli{}, &config.Config{DryRun: true, RemapInterval: time.Hour})
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 	o.RunScheduler(ctx, setHealthy)
 
 	out := buf.String()
@@ -1494,6 +1951,7 @@ func TestRun_CancelledContextReturnsFalse(t *testing.T) {
 	o := New(&fakePlex{}, &fakeTautulli{}, &config.Config{DryRun: true})
 	o.PaginationDelay = time.Millisecond
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 	if o.Run(ctx) {
 		t.Error("Run() = true, want false when the context is cancelled (a shutdown-interrupted run must not report success)")
 	}
@@ -1532,6 +1990,7 @@ func TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures(t *testing.T) {
 	ft := &scriptedScheduler{failPlan: []bool{true, true, true}, cancel: cancel}
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: time.Millisecond})
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 
 	trueCount, falseCount := 0, 0
 	setHealthy := func(healthy bool) {
@@ -1568,6 +2027,7 @@ func TestRunScheduler_ResetsFailureCountOnSuccess(t *testing.T) {
 	ft := &scriptedScheduler{failPlan: []bool{true, true, false, true}, cancel: cancel}
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: time.Millisecond})
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
+	o.StatePath = filepath.Join(t.TempDir(), "state.json")
 
 	falseCount := 0
 	setHealthy := func(healthy bool) {
@@ -1647,7 +2107,7 @@ func TestResolveStaleShows(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
+	resolved, unresolved, present := o.resolveStaleShows(t.Context(), stale)
 	if len(resolved) != 1 {
 		t.Fatalf("resolved = %v, want exactly {10:11}", resolved)
 	}
@@ -1659,6 +2119,9 @@ func TestResolveStaleShows(t *testing.T) {
 	}
 	if len(unresolved) != 0 {
 		t.Errorf("unresolved = %v, want none (no lookup errored)", unresolved)
+	}
+	if !slices.Equal(present, []string{"40"}) {
+		t.Errorf("present = %v, want [40]: Plex holds the show under its recorded key", present)
 	}
 }
 
@@ -1678,7 +2141,7 @@ func TestResolveStaleShows_ErroredResolutionIsReportedUnresolved(t *testing.T) {
 	}}
 	o := New(fp, &fakeTautulli{}, &config.Config{})
 
-	resolved, unresolved := o.resolveStaleShows(t.Context(), stale)
+	resolved, unresolved, _ := o.resolveStaleShows(t.Context(), stale)
 	if !slices.Equal(unresolved, []string{"10"}) {
 		t.Errorf("unresolved = %v, want [10] (its only GUID errored)", unresolved)
 	}
@@ -1719,7 +2182,7 @@ func TestResolveStaleShows_ShutdownIsNotReportedAsAPlexRefusal(t *testing.T) {
 			}}
 			o := New(fp, &fakeTautulli{}, &config.Config{})
 
-			resolved, unresolved := o.resolveStaleShows(ctx, stale)
+			resolved, unresolved, _ := o.resolveStaleShows(ctx, stale)
 			if len(unresolved) != 0 {
 				t.Errorf("unresolved = %v, want none: the shutdown cut the lookup off, so Plex refused nothing", unresolved)
 			}

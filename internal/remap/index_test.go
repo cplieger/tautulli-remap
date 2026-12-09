@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -155,6 +156,97 @@ func TestBuildPlexIndex_ReportsFailedSections(t *testing.T) {
 	}
 	if _, ok := idx.ByTitleYear[titleYearKey("heat", "1995", Movie)]; !ok {
 		t.Error("expected the section that loaded to still be indexed")
+	}
+}
+
+// TestBuildPlexIndex_RecordsWhatTheReadListed pins Held and Sections, which
+// stale-key detection and the library-size guard read.
+func TestBuildPlexIndex_RecordsWhatTheReadListed(t *testing.T) {
+	t.Parallel()
+	fetcher := &collidingFetcher{
+		sections: []Section{
+			{Key: "1", Title: textsafe.NewUntrusted("Movies"), Type: "movie"},
+			{Key: "2", Title: textsafe.NewUntrusted("TV Shows"), Type: "show"},
+			{Key: "3", Title: textsafe.NewUntrusted("Empty"), Type: "movie"},
+			{Key: "4", Title: textsafe.NewUntrusted("Music"), Type: "artist"},
+		},
+		items: map[string][]LibItem{
+			"1": {
+				{RatingKey: 1, Title: textsafe.NewUntrusted("Heat"), Year: 1995, GUIDs: []string{"imdb://tt0001"}},
+				{RatingKey: 2, Title: textsafe.NewUntrusted("Heat"), Year: 1995, GUIDs: []string{"imdb://tt0002"}},
+			},
+			"2": {{RatingKey: 30, Title: textsafe.NewUntrusted("Lost"), Year: 2004, GUIDs: []string{"tvdb://73739"}}},
+			"4": {{RatingKey: 9, Title: textsafe.NewUntrusted("Some Album"), Year: 2001, GUIDs: []string{"mbid://abc"}}},
+		},
+	}
+
+	idx, failed := BuildPlexIndex(t.Context(), fetcher, 2)
+	if failed != 0 {
+		t.Fatalf("failedSections = %d, want 0 (fetcher never errors)", failed)
+	}
+
+	t.Run("held lists every movie and show key", func(t *testing.T) {
+		want := map[string]struct{}{"1": {}, "2": {}, "30": {}}
+		if !maps.Equal(idx.Held, want) {
+			t.Errorf("idx.Held = %v, want %v", slices.Sorted(maps.Keys(idx.Held)), slices.Sorted(maps.Keys(want)))
+		}
+	})
+	t.Run("an ambiguous title is still held", func(t *testing.T) {
+		if _, ok := idx.ByTitleYear[titleYearKey("heat", "1995", Movie)]; ok {
+			t.Error("idx.ByTitleYear[(heat, 1995, movie)] present, want the ambiguous slot removed")
+		}
+		for _, key := range []string{"1", "2"} {
+			if _, ok := idx.Held[key]; !ok {
+				t.Errorf("idx.Held[%q] absent, want present (an ambiguous title is still listed)", key)
+			}
+		}
+	})
+	t.Run("sections count rows per section", func(t *testing.T) {
+		want := map[string]SectionCount{
+			"1": {Title: textsafe.NewUntrusted("Movies"), Items: 2},
+			"2": {Title: textsafe.NewUntrusted("TV Shows"), Items: 1},
+			"3": {Title: textsafe.NewUntrusted("Empty"), Items: 0},
+		}
+		if !maps.Equal(idx.Sections, want) {
+			t.Errorf("idx.Sections = %v, want %v", idx.Sections, want)
+		}
+	})
+	t.Run("a non-movie or show section is in neither", func(t *testing.T) {
+		if _, ok := idx.Held["9"]; ok {
+			t.Error("idx.Held[\"9\"] present, want the artist section's key absent")
+		}
+		if _, ok := idx.Sections["4"]; ok {
+			t.Error("idx.Sections[\"4\"] present, want the artist section absent")
+		}
+	})
+}
+
+func TestBuildPlexIndex_FailedSectionRecordsNothing(t *testing.T) {
+	t.Parallel()
+	fetcher := &failingFetcher{
+		sections: []Section{
+			{Key: "1", Title: textsafe.NewUntrusted("Movies"), Type: "movie"},
+			{Key: "2", Title: textsafe.NewUntrusted("Movies 4K"), Type: "movie"},
+		},
+		items: map[string][]LibItem{
+			"1": {{RatingKey: 1, Title: textsafe.NewUntrusted("Heat"), Year: 1995, GUIDs: []string{"imdb://tt0001"}}},
+			"2": {{RatingKey: 2, Title: textsafe.NewUntrusted("Heat 4K"), Year: 1995, GUIDs: []string{"imdb://tt0002"}}},
+		},
+		failSection: "2",
+	}
+
+	idx, failed := BuildPlexIndex(t.Context(), fetcher, 1)
+	if failed != 1 {
+		t.Fatalf("failedSections = %d, want 1", failed)
+	}
+	if _, ok := idx.Sections["2"]; ok {
+		t.Errorf("idx.Sections[\"2\"] = %v, want absent (its fetch failed)", idx.Sections["2"])
+	}
+	if _, ok := idx.Held["2"]; ok {
+		t.Error("idx.Held[\"2\"] present, want absent (its fetch failed)")
+	}
+	if got, want := idx.Sections["1"], (SectionCount{Title: textsafe.NewUntrusted("Movies"), Items: 1}); got != want {
+		t.Errorf("idx.Sections[\"1\"] = %v, want %v", got, want)
 	}
 }
 

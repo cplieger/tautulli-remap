@@ -4,6 +4,9 @@ services:
     image: ghcr.io/cplieger/tautulli-remap:latest
     container_name: tautulli-remap
     restart: unless-stopped
+    # Run "sudo mkdir -p /opt/appdata/tautulli-remap && sudo chown 1000:1000 /opt/appdata/tautulli-remap"
+    # before the first start, or every pass fails. If .env sets PUID and PGID, use those numbers.
+    user: "${PUID:-1000}:${PGID:-1000}"
 
     # Put these four values in a .env file beside this file before the first start.
     environment:
@@ -13,3 +16,6 @@ services:
       - PLEX_TOKEN  # your Plex token, read from .env. Find it with https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/
       - "REMAP_INTERVAL=24h"  # a pass at start, then once a day. "off" waits for you to start each pass, see docs/configuration.md
       - "DRY_RUN=true"  # preview only. Set it to false to apply the changes
+
+    volumes:
+      - "/opt/appdata/tautulli-remap:/config"  # the Plex server it pinned and how many items each library held
