@@ -18,6 +18,6 @@ require (
 )
 
 require (
-	github.com/cplieger/go/pathinside v1.2.0-dev.1 // indirect
+	github.com/cplieger/go/pathinside v1.2.0-dev.2 // indirect
 	github.com/cplieger/go/xmlx v1.2.0-dev.1 // indirect
 )
