@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"
