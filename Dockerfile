@@ -18,10 +18,13 @@ COPY LICENSE NOTICE ./
 COPY scripts/collect-licenses.sh scripts/
 RUN --mount=type=cache,target=/go/pkg/mod \
     sh scripts/collect-licenses.sh --name tautulli-remap .
+RUN mkdir -p /out/config
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 COPY --chmod=755 --from=builder /tautulli-remap /tautulli-remap
+# Owned by nonroot so a named volume mounted at /config starts writable.
+COPY --chown=65532:65532 --from=builder /out/config /config
 COPY --from=builder /out/usr/share/licenses /usr/share/licenses
 USER nonroot:nonroot
 # The "health" subcommand reads the /dev/shm/tautulli-remap.healthy file the

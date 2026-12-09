@@ -28,6 +28,10 @@ var (
 
 var markerPath = health.MarkerPath("tautulli-remap")
 
+// statePath is the state file in /config, which the operator mounts as a
+// volume.
+var statePath = "/config/state.json"
+
 func main() {
 	slogx.Setup(slogx.Options{Level: slog.LevelInfo})
 
@@ -157,5 +161,7 @@ func buildOrchestrator(cfg *appconfig.Config) (*orchestrator.Orchestrator, error
 		CheckRedirect: httpclient.RefuseAllRedirects,
 	}
 	tautulliClient := tautulli.New(cfg.TautulliURL, cfg.TautulliAPIKey.Reveal(), httpClient)
-	return orchestrator.New(plexClient, tautulliClient, cfg), nil
+	orch := orchestrator.New(plexClient, tautulliClient, cfg)
+	orch.StatePath = statePath
+	return orch, nil
 }

@@ -1,6 +1,6 @@
 // Package orchestrator coordinates the tautulli-remap workflow, driving
-// history collection, stale-key detection, Plex library indexing, matching,
-// and metadata updates across the Tautulli and Plex APIs.
+// history collection, a guarded read of the Plex library, stale-key
+// detection, matching, and metadata updates across the Tautulli and Plex APIs.
 package orchestrator
 
 import (
@@ -15,9 +15,11 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"
+	"github.com/cplieger/tautulli-remap/internal/state"
 	"github.com/cplieger/tautulli-remap/internal/tautulli"
 	"golang.org/x/sync/errgroup"
 )
@@ -93,6 +95,9 @@ type Orchestrator struct {
 	// RunLockPath is the cross-process run lock file. Empty uses the default.
 	RunLockPath string
 
+	// StatePath is the state file; the caller sets it before Run.
+	StatePath string
+
 	// PaginationDelay is the pause between history pages. Zero uses the default.
 	PaginationDelay time.Duration
 }
@@ -139,7 +144,16 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 	}
 	defer lock.Unlock()
 
-	if !o.plexReached(ctx) {
+	saved, ok := o.loadState(ctx)
+	if !ok {
+		return false
+	}
+	machineID, ok := o.plexReached(ctx)
+	if !ok {
+		return false
+	}
+	saved, ok = o.pinnedServer(ctx, saved, machineID)
+	if !ok {
 		return false
 	}
 
@@ -157,26 +171,150 @@ func (o *Orchestrator) Run(ctx context.Context) bool {
 		return false
 	}
 
-	// Step 2: Find stale keys
-	stale := findStaleKeys(tautulliItems)
-	slog.Info("step 2 done", "stale", len(stale), "total", len(tautulliItems))
-
-	if len(stale) == 0 {
-		slog.Info("no stale rating keys to act on, nothing to remap")
-		logScanComplete(len(tautulliItems), 0, 0, 0, 0, 0, o.cfg.DryRun)
-		return true
+	if len(tautulliItems) == 0 {
+		return o.nothingToRemap(0)
 	}
 
-	return o.remapStale(ctx, stale, len(tautulliItems))
+	idx, ok := o.readLibrary(ctx, saved)
+	if !ok {
+		return false
+	}
+	stale := findStaleKeys(tautulliItems, idx.Held)
+	slog.Info("step 2 done", "stale", len(stale), "total", len(tautulliItems))
+	if len(stale) == 0 {
+		return o.nothingToRemap(len(tautulliItems))
+	}
+
+	return o.remapStale(ctx, idx, stale, len(tautulliItems))
 }
 
-// plexReached reports whether Plex answered its identity read, the pass's
-// first call. The app refuses to start without a Plex token, so a pass that
-// asked Plex nothing would report a clean verdict over a wrong address or a
-// revoked token, and the deployment's only alert reads that verdict. A
-// refused request and an answer that is not Plex's name the credential and
-// the address, a server fault names neither.
-func (o *Orchestrator) plexReached(ctx context.Context) bool {
+// nothingToRemap ends a pass that found no stale key among historyCount
+// history entries, which is a success.
+func (o *Orchestrator) nothingToRemap(historyCount int) bool {
+	slog.Info("no stale rating keys to act on, nothing to remap")
+	logScanComplete(historyCount, 0, 0, 0, 0, 0, o.cfg.DryRun)
+	return true
+}
+
+// loadState reads the state file. ok=false (reason logged) fails the pass;
+// the file is left as it is.
+func (o *Orchestrator) loadState(ctx context.Context) (state.State, bool) {
+	saved, err := state.Load(ctx, o.StatePath)
+	if err != nil {
+		if ctx.Err() != nil {
+			slog.Info("run cancelled before reading the state file", "cause", context.Cause(ctx))
+		} else {
+			slog.Error("cannot read the state file; remove it to start over",
+				"state", o.StatePath, "error", err)
+		}
+		return state.State{}, false
+	}
+	return saved, true
+}
+
+// pinnedServer returns the state with machineID pinned: on first contact it
+// saves the pin, and against a pin it requires the same server. The pin
+// exists because a library walk does not say which server answered (plexapi
+// docs/how-it-works.md "Errors"), and another server's library would read
+// every history key as stale. ok=false (reason logged) fails the pass before
+// step 1.
+func (o *Orchestrator) pinnedServer(ctx context.Context, saved state.State, machineID string) (state.State, bool) {
+	switch saved.MachineIdentifier {
+	case machineID:
+		return saved, true
+	case "":
+		pinned := state.State{MachineIdentifier: machineID}
+		if !o.saveState(ctx, pinned) {
+			return state.State{}, false
+		}
+		slog.Info("pinned this Plex server", "machine_identifier", machineID, "state", o.StatePath)
+		return pinned, true
+	}
+	slog.Error("Plex answered as another server than the one this app pinned; changing nothing. "+
+		"If PLEX_URL now points at the server you want, remove state.json from the /config volume",
+		"pinned", saved.MachineIdentifier, "answered", machineID, "state", o.StatePath)
+	return state.State{}, false
+}
+
+// readLibrary reads every movie and show section, refuses a library that
+// lists nothing or shrank since the saved state (state.Shrunk owns the rule),
+// then saves the new sizes beside the pin. ok=false (reason logged) stops the
+// pass before any match or write and leaves the state file as it was.
+func (o *Orchestrator) readLibrary(ctx context.Context, saved state.State) (remap.Index, bool) {
+	slog.Info("step 2: reading every Plex movie and show library")
+	idx, ok := o.buildIndex(ctx)
+	if !ok {
+		return remap.Index{}, false
+	}
+	now := make(map[string]state.Library, len(idx.Sections))
+	for key, sec := range idx.Sections {
+		now[key] = state.Library{Title: sec.Title.Raw(), Items: sec.Items}
+	}
+	if shrunk := state.Shrunk(saved.Libraries, now); len(shrunk) > 0 {
+		o.logShrunk(shrunk)
+		return remap.Index{}, false
+	}
+	if idx.Empty() {
+		slog.Error("Plex library index is empty, cannot match stale items")
+		return remap.Index{}, false
+	}
+	if !o.saveState(ctx, state.State{MachineIdentifier: saved.MachineIdentifier, Libraries: now}) {
+		return remap.Index{}, false
+	}
+	return idx, true
+}
+
+// logShrunk logs each library state.Shrunk reported, then why the pass stops
+// and what clears it: a library that lists nothing stays refused until it
+// lists an item, so removing the state file does not clear it.
+func (o *Orchestrator) logShrunk(shrunk []state.Shrink) {
+	var empty, fewer bool
+	for _, s := range shrunk {
+		title := textsafe.NewUntrusted(s.Title)
+		if s.Listed && s.Now == 0 {
+			empty = true
+			slog.Warn("Plex library lists no items", "library", title, "key", s.Key, "last_items", s.Last)
+			continue
+		}
+		fewer = true
+		slog.Warn("Plex library shrank since the last pass",
+			"library", title, "key", s.Key, "last_items", s.Last, "now_items", s.Now)
+	}
+	if empty {
+		slog.Error("a Plex movie or show library lists no items; changing nothing. " +
+			"Check that its storage is mounted; remove from Plex a library you keep empty")
+	}
+	if fewer {
+		slog.Error("a Plex library lists far fewer items than at the last pass; changing nothing. "+
+			"If the change is real, remove state.json from the /config volume",
+			"state", o.StatePath)
+	}
+}
+
+// saveState writes s to the state file. ok=false (reason logged) fails the
+// pass.
+func (o *Orchestrator) saveState(ctx context.Context, s state.State) bool {
+	err := state.Save(ctx, o.StatePath, s)
+	if err == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		slog.Info("run cancelled while saving the state file", "cause", context.Cause(ctx))
+	} else {
+		slog.Error("cannot save the state file; check that the /config volume is writable",
+			"state", o.StatePath, "error", err)
+	}
+	return false
+}
+
+// plexReached returns the machine identifier Plex answered its identity read
+// with, the pass's first network call; ok=false means the reason is logged.
+// The app refuses to start without a Plex token, so a pass that asked Plex
+// nothing would report a clean verdict over a wrong address or a revoked
+// token, and the deployment's only alert reads that verdict. A refused
+// request and an answer that is not Plex's name the credential and the
+// address, a server fault names neither.
+func (o *Orchestrator) plexReached(ctx context.Context) (machineID string, ok bool) {
 	machineID, err := o.plex.Identity(ctx)
 	if err != nil {
 		switch {
@@ -188,27 +326,26 @@ func (o *Orchestrator) plexReached(ctx context.Context) bool {
 		default:
 			slog.Error("cannot reach Plex", "error", err)
 		}
-		return false
+		return "", false
 	}
 	slog.Info("Plex reached", "machine_identifier", machineID)
-	return true
+	return machineID, true
 }
 
-// remapStale carries one pass's stale set through steps 3 to 6 (index, match,
-// backup, write, clear) and returns the pass verdict. historyCount is the
-// number of history entries the pass read, for the summary line.
-func (o *Orchestrator) remapStale(ctx context.Context, stale map[string]remap.TautulliEntry, historyCount int) bool {
-	// Step 3: Build Plex library index
-	idx, ok := o.buildIndex(ctx)
-	if !ok {
-		return false
-	}
-
-	// Step 3.5: resolve stale shows to their current key via episode GUID —
+// remapStale carries one pass's stale set through steps 3 to 6 (resolve,
+// match, backup, write, clear) against idx, the library readLibrary accepted,
+// and returns the pass verdict. It deletes from stale each key it finds Plex
+// still holds. historyCount is the number of history entries the pass read,
+// for the summary line.
+func (o *Orchestrator) remapStale(ctx context.Context, idx remap.Index, stale map[string]remap.TautulliEntry, historyCount int) bool {
+	// Step 3: resolve stale shows to their current key via episode GUID —
 	// exact and collision-free; the index heuristics below remain as
 	// fallbacks for movies and legacy shows.
-	slog.Info("step 3.5: resolving shows via episode GUID")
-	resolved, unresolved := o.resolveStaleShows(ctx, stale)
+	slog.Info("step 3: resolving shows via episode GUID")
+	resolved, unresolved, present := o.resolveStaleShows(ctx, stale)
+	for _, key := range present {
+		delete(stale, key)
+	}
 
 	// Step 4: Match stale items
 	slog.Info("step 4: matching stale items")
@@ -216,8 +353,14 @@ func (o *Orchestrator) remapStale(ctx context.Context, stale map[string]remap.Ta
 	matched, unmatched := remap.MatchStaleItems(toMatch, resolved, idx,
 		remap.Fallbacks{TitleYear: o.cfg.FallbackTitleYear, TitleOnly: o.cfg.FallbackTitleOnly})
 	unmatched = append(unmatched, withheld...)
+	if len(matched) > 0 {
+		var ok bool
+		if matched, ok = o.confirmAbsent(ctx, stale, matched); !ok {
+			return false
+		}
+	}
 
-	// Step 4.5: backup, deferred until at least one mapping is ready so a
+	// Backup, deferred until at least one mapping is ready so a
 	// pass with nothing to mutate never spends one. It still precedes the
 	// first write (applyRemappings and the recently-added clear).
 	if len(matched) > 0 && !o.createBackup(ctx) {
@@ -241,6 +384,36 @@ func (o *Orchestrator) remapStale(ctx context.Context, stale map[string]remap.Ta
 	logScanComplete(historyCount, len(stale), len(matched), len(unmatched), updated, failed, o.cfg.DryRun)
 
 	return passOutcome{updated: updated, failed: failed, aborted: aborted, cleared: cleared}.succeeded()
+}
+
+// confirmAbsent reads the library again and drops from matched, and from
+// stale, each entry whose old key that read lists: a complete walk can miss a
+// row deleted while another arrives, and plexapi's remedy is a second read
+// (plexapi docs/walks.md "Paging by offset"). ok=false (reason logged) fails
+// the pass.
+func (o *Orchestrator) confirmAbsent(
+	ctx context.Context,
+	stale map[string]remap.TautulliEntry,
+	matched []remap.MatchResult,
+) ([]remap.MatchResult, bool) {
+	slog.Info("reading the Plex library again before the first change")
+	again, ok := o.buildIndex(ctx)
+	if !ok {
+		return nil, false
+	}
+	kept := make([]remap.MatchResult, 0, len(matched))
+	for i := range matched {
+		if _, listed := again.Held[matched[i].OldKey]; listed {
+			delete(stale, matched[i].OldKey)
+			continue
+		}
+		kept = append(kept, matched[i])
+	}
+	if dropped := len(matched) - len(kept); dropped > 0 {
+		slog.Warn("the second library read lists stale keys the first read missed; leaving them alone",
+			"count", dropped)
+	}
+	return kept, true
 }
 
 // passOutcome is one pass's write tally, as its verdict reads it.
@@ -314,28 +487,21 @@ func logRunRefused(path string) {
 	slog.Warn("another remap pass is already running; refusing overlapping run", "lock", path)
 }
 
-// buildIndex builds the Plex library index used for matching. Returns
-// ok=false (reason logged) when the run must abort before matching: context
-// cancellation, any failed library section, or a completely empty index.
+// buildIndex reads every movie and show section into the index detection and
+// matching use. Returns ok=false (reason logged) when the run must abort
+// before either: context cancellation or any failed library section.
 func (o *Orchestrator) buildIndex(ctx context.Context) (remap.Index, bool) {
-	slog.Info("step 3: building Plex library index")
 	idx, failedSections := remap.BuildPlexIndex(ctx, o.plex, plexParallelism)
 	if ctx.Err() != nil {
 		slog.Info("run cancelled during plex indexing", "cause", context.Cause(ctx))
 		return remap.Index{}, false
 	}
-	// Check failedSections before the all-empty check: a partial outage
-	// yields a non-empty but incomplete index (a stale item whose correct
-	// entry lived in a failed section could false-match a same-title+year
-	// twin elsewhere), while a total outage yields an empty index the
-	// all-empty guard would otherwise misreport as "library is empty".
+	// A partial outage yields a non-empty but incomplete index: a stale item
+	// whose correct entry lived in a failed section could false-match a
+	// same-title+year twin elsewhere.
 	if failedSections > 0 {
 		slog.Error("aborting run: Plex returned errors for some library sections",
 			"failed_sections", failedSections)
-		return remap.Index{}, false
-	}
-	if idx.Empty() {
-		slog.Error("Plex library index is empty, cannot match stale items")
 		return remap.Index{}, false
 	}
 	return idx, true
@@ -471,15 +637,18 @@ func addHistoryPage(page *tautulli.HistoryPage, items map[string]remap.TautulliE
 	return captured
 }
 
-// findStaleKeys returns no entries, and asks Plex nothing: no Plex answer
-// witnesses an absent key. A by-key 404 names no server, and even a complete
-// section walk cannot tell which server answered or an unmounted section from
-// an empty one (plexapi docs/how-it-works.md). Acting on weaker evidence
-// rewrites live Tautulli history in applyMatched.
-func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.TautulliEntry {
-	slog.Warn("stale-key detection unavailable: no Plex answer witnesses an absent key, so no item is remapped this pass",
-		"history_items", len(items))
-	return map[string]remap.TautulliEntry{}
+// findStaleKeys returns the history entries whose key is not in held. The
+// caller owns that held comes from a walk readLibrary accepted: plexapi reads
+// absence only from a complete listing walk against a pinned server, never
+// from a by-key answer (plexapi docs/how-it-works.md "Errors").
+func findStaleKeys(items map[string]remap.TautulliEntry, held map[string]struct{}) map[string]remap.TautulliEntry {
+	stale := map[string]remap.TautulliEntry{}
+	for key, item := range items {
+		if _, listed := held[key]; !listed {
+			stale[key] = item
+		}
+	}
+	return stale
 }
 
 // resolveStaleShows resolves stale Show entries to their current Plex rating
@@ -487,8 +656,9 @@ func findStaleKeys(items map[string]remap.TautulliEntry) map[string]remap.Tautul
 // episode GUIDs are skipped. It also returns the stale keys whose resolution
 // errored: Plex would not name their show, so the caller must keep them away
 // from the title heuristics. A lookup error, an outage included, withholds
-// that show and never fails the pass.
-func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) (resolved map[string]string, unresolved []string) {
+// that show and never fails the pass. present holds the keys Plex resolved
+// to themselves: Plex holds that show, so the key is not stale.
+func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]remap.TautulliEntry) (resolved map[string]string, unresolved, present []string) {
 	var mu sync.Mutex
 	resolved = map[string]string{}
 
@@ -509,7 +679,9 @@ func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]r
 			switch {
 			case err != nil:
 				unresolved = append(unresolved, oldKey)
-			case newKey != "" && newKey != oldKey:
+			case newKey == oldKey:
+				present = append(present, oldKey)
+			case newKey != "":
 				resolved[oldKey] = newKey
 			}
 			return nil
@@ -524,7 +696,11 @@ func (o *Orchestrator) resolveStaleShows(ctx context.Context, stale map[string]r
 		slog.Warn("Plex would not name the show behind these stale keys; leaving them unmatched rather than matching them by title",
 			"count", len(unresolved))
 	}
-	return resolved, unresolved
+	if len(present) > 0 {
+		slog.Info("Plex's episode GUID search lists these stale shows under their recorded key; leaving them alone",
+			"count", len(present))
+	}
+	return resolved, unresolved, present
 }
 
 // withholdUnresolved splits stale into the entries the matcher may decide and

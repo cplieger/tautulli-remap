@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cplieger/go/keyenc"
+	"github.com/cplieger/go/textsafe"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -28,17 +29,12 @@ func normalizeTitle(title string) string {
 	return strings.ToLower(strings.TrimSpace(title))
 }
 
-// titleYearKey builds the composite lookup key for the byTitleYear index from a
-// pre-normalized title, the year, and the media type. Folding the media type
-// into the key keeps a same-title-and-year Movie/Show pair in distinct slots.
-//
-// Components are escaped with keyenc rather than concatenated because
-// normalizedTitle is arbitrary operator-supplied text and can contain the
-// separator ("Dune | Extended Edition"); a collision here merges two Plex
-// items' identity in the index that decides what rating key gets written into
-// Tautulli's history. No collision is reachable today (year and mediaType
-// have constrained alphabets), but that safety is a property of the current
-// field list, not of the key — keyenc makes it a property of the key instead.
+// titleYearKey builds the byTitleYear key from a pre-normalized title, the
+// year and the media type; the media type keeps a same-title-and-year Movie
+// and Show in distinct slots. Components go through keyenc, not plain
+// concatenation, because a title can hold the separator ("Dune | Extended
+// Edition"), and a collision would merge two Plex items into the slot that
+// decides which rating key is written into Tautulli's history.
 func titleYearKey(normalizedTitle, year string, mediaType MediaType) string {
 	return keyenc.Join(normalizedTitle, year, string(mediaType))
 }
@@ -49,9 +45,9 @@ func titleKey(normalizedTitle string, mediaType MediaType) string {
 	return keyenc.Join(normalizedTitle, string(mediaType))
 }
 
-// Index is the Plex library lookup MatchStaleItems consumes: three maps over
-// one entry set, each keyed by a different match strategy, grouped in a
-// struct so every assignment to a strategy is named rather than positional.
+// Index is what one read of every movie and show section found: the three
+// lookup maps MatchStaleItems consumes, each keyed by a different match
+// strategy, plus every rating key listed and each section's row count.
 type Index struct {
 	// ByGUID is keyed by the normalized global GUID. Deliberately NOT
 	// type-keyed (TMDB movies and TV series share the tmdb://<id> namespace),
@@ -62,6 +58,17 @@ type Index struct {
 	ByTitleYear map[string]PlexEntry
 	// ByTitle is keyed by titleKey (normalized title + media type).
 	ByTitle map[string]PlexEntry
+	// Held holds every rating key a section listed, ambiguous ones included.
+	Held map[string]struct{}
+	// Sections is keyed by section key; a section whose fetch failed or was
+	// cancelled is absent.
+	Sections map[string]SectionCount
+}
+
+// SectionCount is one section as the read found it.
+type SectionCount struct {
+	Title textsafe.Untrusted
+	Items int
 }
 
 // Empty reports whether no strategy has any entry — the orchestrator's
@@ -70,8 +77,8 @@ func (ix Index) Empty() bool {
 	return len(ix.ByGUID) == 0 && len(ix.ByTitleYear) == 0 && len(ix.ByTitle) == 0
 }
 
-// plexIndex accumulates the three lookup maps while library sections are
-// scanned concurrently; its mutex guards all three. The three ambiguous sets
+// plexIndex accumulates the Index maps while library sections are scanned
+// concurrently; its mutex guards every map. The three ambiguous sets
 // record any key for which two DIFFERENT rating keys ever competed; such keys
 // are deleted from the lookup maps before BuildPlexIndex returns, so matchOne
 // refuses to match on them deterministically instead of last-writer-wins.
@@ -82,13 +89,18 @@ type plexIndex struct {
 	ambiguousGUID      map[string]struct{}
 	ambiguousTitleYear map[string]struct{}
 	ambiguousTitle     map[string]struct{}
+	held               map[string]struct{}
+	sections           map[string]SectionCount
 	mu                 sync.Mutex
 }
 
-// index snapshots the accumulator's three lookup maps into the exported
-// Index shape — the one place the field-to-strategy mapping is written.
+// index snapshots the accumulator's maps into the exported Index shape — the
+// one place the field-to-strategy mapping is written.
 func (idx *plexIndex) index() Index {
-	return Index{ByGUID: idx.byGUID, ByTitleYear: idx.byTitleYear, ByTitle: idx.byTitle}
+	return Index{
+		ByGUID: idx.byGUID, ByTitleYear: idx.byTitleYear, ByTitle: idx.byTitle,
+		Held: idx.held, Sections: idx.sections,
+	}
 }
 
 func newPlexIndex() *plexIndex {
@@ -99,17 +111,19 @@ func newPlexIndex() *plexIndex {
 		ambiguousGUID:      map[string]struct{}{},
 		ambiguousTitleYear: map[string]struct{}{},
 		ambiguousTitle:     map[string]struct{}{},
+		held:               map[string]struct{}{},
+		sections:           map[string]SectionCount{},
 	}
 }
 
-// add indexes a single library item under all of its GUIDs, its
-// (title, year, media type), and its (title, media type); byGUID stays keyed
-// by the GUID alone. Any collision (two different rating keys competing for
-// one key) marks that key ambiguous so it is later removed from the lookup
-// maps (refuse-to-match) rather than silently remapped to the wrong key. A
-// title+year shadow logs at warn rather than debug because that fallback is
-// on by default, making an ambiguous slot there worth surfacing to the
-// operator.
+// add records a single library item as held and indexes it under all of its
+// GUIDs, its (title, year, media type), and its (title, media type); byGUID
+// stays keyed by the GUID alone. Any collision (two different rating keys
+// competing for one key) marks that key ambiguous so it is later removed from
+// the lookup maps (refuse-to-match) rather than silently remapped to the wrong
+// key. A title+year shadow logs at warn rather than debug because that
+// fallback is on by default, making an ambiguous slot there worth surfacing
+// to the operator.
 func (idx *plexIndex) add(li LibItem, mediaType MediaType) {
 	entry := PlexEntry{
 		RatingKey: strconv.Itoa(li.RatingKey),
@@ -120,6 +134,7 @@ func (idx *plexIndex) add(li LibItem, mediaType MediaType) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
+	idx.held[entry.RatingKey] = struct{}{}
 	for _, g := range li.GUIDs {
 		if prev, ok := idx.byGUID[g]; ok && prev.RatingKey != entry.RatingKey {
 			slog.Debug("guid index shadow",
@@ -171,6 +186,9 @@ func (idx *plexIndex) scanSection(ctx context.Context, plex PlexLibraryFetcher, 
 	for _, li := range items {
 		idx.add(li, mediaType)
 	}
+	idx.mu.Lock()
+	idx.sections[sec.Key] = SectionCount{Title: sec.Title, Items: len(items)}
+	idx.mu.Unlock()
 	slog.Debug("scanned library section", "title", sec.Title, "items", len(items))
 	return nil
 }

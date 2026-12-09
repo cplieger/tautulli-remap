@@ -14,7 +14,7 @@ tautulli-remap serves no metrics page and ships no alert rules. It hands each pa
 
 tautulli-remap logs to standard error in `key=value` text, at INFO and above. Each pass that gets past its checks ends with a `scan complete` line. It counts the history entries read, the stale, matched and unmatched ones, and the updates made and failed. A pass that stops early logs its reason instead, and a failed timed pass adds a `run failed` line with `consecutive_failures`.
 
-Every pass also logs `stale-key detection unavailable` at WARN. That line is the expected state today, not a fault, and while it appears every count after the entries read is zero. The `no match` line for a stale item no method could match returns when step 2 can answer again.
+A pass that the server check or the library size check stops logs its reason at ERROR and fails, so in timed mode it counts toward the unhealthy threshold. [Checks before anything changes](how-it-works.md#checks-before-anything-changes) names those lines.
 
 A pass started with `tautulli-remap trigger` writes its lines to the output of the command that ran it, which is your scheduler's log or your terminal. They never appear in `docker logs tautulli-remap`.
 
