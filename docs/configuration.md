@@ -74,7 +74,7 @@ To reset the pinned server and the saved library counts, remove `state.json` fro
 - `HTTP_PROXY` is used for an `http://` address and `HTTPS_PROXY` for an `https://` one. Each must be an `http://` or `https://` address with a host and an optional port, such as `http://proxy.example:3128`. A user name and password before the host, such as `http://user:password@proxy.example:3128`, are sent to the proxy.
 - `NO_PROXY` lists hosts, domains or IP ranges, separated by commas, that are reached directly. Localhost and loopback addresses are never proxied. The app does not check `NO_PROXY`: an entry it cannot read is skipped, so that host goes through the proxy.
 - The lowercase forms `http_proxy`, `https_proxy` and `no_proxy` win over the uppercase ones when both are set.
-- A malformed `HTTP_PROXY` or `HTTPS_PROXY`, such as `proxy.example:3128` without `http://` or a `socks5://` address, stops the container at start. The log names the proxy settings you set and never shows their values, because a proxy address can hold a password.
+- A malformed `HTTP_PROXY` or `HTTPS_PROXY`, such as `proxy.example:3128` without `http://` or a `socks5://` address, stops the container at start. The log names the setting whose value is refused, or every proxy setting you set when no single one is at fault. It never shows a value, because a proxy address can hold a password.
 
 With none of them set, the app connects to Tautulli and Plex directly.
 
