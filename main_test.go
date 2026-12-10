@@ -238,23 +238,15 @@ func TestTautulliHTTPClient_sendsThroughTheProxy(t *testing.T) {
 	}
 }
 
-// TestTautulliHTTPClient_nilProxyDialsDirect pins that a nil proxy dials
-// direct even when the process environment names one.
+// TestTautulliHTTPClient_nilProxyDialsDirect pins that a nil proxy leaves the
+// transport with no Proxy, so the process environment is never consulted. A
+// request to an httptest server cannot show this: Go never proxies loopback.
 func TestTautulliHTTPClient_nilProxyDialsDirect(t *testing.T) {
-	proxied := false
-	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied = true }))
-	t.Cleanup(proxy.Close)
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	t.Cleanup(target.Close)
-	t.Setenv("HTTP_PROXY", proxy.URL)
-	t.Setenv("http_proxy", proxy.URL)
-
-	resp, err := tautulliHTTPClient(nil).Get(target.URL)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
+	tr, ok := tautulliHTTPClient(nil).Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", tautulliHTTPClient(nil).Transport)
 	}
-	_ = resp.Body.Close()
-	if proxied || resp.StatusCode != http.StatusNoContent {
-		t.Errorf("proxied = %v, status = %d; want direct 204", proxied, resp.StatusCode)
+	if tr.Proxy != nil {
+		t.Error("Transport.Proxy is set; want nil so every request dials direct")
 	}
 }

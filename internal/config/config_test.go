@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,15 @@ import (
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 )
+
+// TestMain clears the proxy settings, so a proxy in the shell running the
+// tests cannot make Load refuse in a test that sets none.
+func TestMain(m *testing.M) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		_ = os.Unsetenv(key)
+	}
+	os.Exit(m.Run())
+}
 
 func TestLoad(t *testing.T) {
 	t.Setenv("TAUTULLI_URL", "http://localhost:8181")

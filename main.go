@@ -163,9 +163,9 @@ func buildOrchestrator(cfg *appconfig.Config) (*orchestrator.Orchestrator, error
 	return orch, nil
 }
 
-// tautulliHTTPClient returns the Tautulli client's transport: a 2-minute
-// budget, refuse-all redirects so the API key never rides a hostile 3xx, and
-// proxy for every request (nil dials direct).
+// tautulliHTTPClient returns the Tautulli HTTP client: a 2-minute budget,
+// refuse-all redirects so the API key never rides a hostile 3xx, and proxy
+// for every request (nil dials direct).
 func tautulliHTTPClient(proxy func(*http.Request) (*url.URL, error)) *http.Client {
 	hc := httpclient.New(tautulli.ClientTimeout, httpclient.WithProxy(proxy))
 	hc.CheckRedirect = httpclient.RefuseAllRedirects

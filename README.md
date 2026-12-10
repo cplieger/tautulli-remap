@@ -116,7 +116,7 @@ tautulli-remap opens no port, and connects out only to the Tautulli and Plex add
 
 With `REMAP_INTERVAL` set to a duration, the container turns unhealthy when passes keep failing or have stopped. The next good pass makes it healthy again. With `REMAP_INTERVAL=off`, the container stays healthy even when a pass fails. Start the pass with `docker exec tautulli-remap /tautulli-remap trigger` and read its exit code, 0 for success and 1 for failure.
 
-- The container restarts in a loop with `failed to load configuration`. `TAUTULLI_API_KEY` or `PLEX_TOKEN` did not reach it. Check `.env`, then run `docker compose up -d`.
+- The container restarts in a loop with `failed to load configuration`. `TAUTULLI_API_KEY` or `PLEX_TOKEN` did not reach it, or, when the error names a proxy setting such as `HTTPS_PROXY`, that proxy address is malformed ([Outbound proxy](docs/configuration.md#outbound-proxy)). Check `.env`, then run `docker compose up -d`.
 - The log says `failed to get history`. The Tautulli address or API key is wrong, or Tautulli is down.
 - The log says `Plex refused the identity read or did not answer as Plex`. `PLEX_URL` or `PLEX_TOKEN` is wrong, or something other than Plex answers at that address.
 - The log says `cannot reach Plex`. Plex is down or overloaded, or the container cannot reach `PLEX_URL`.
