@@ -98,16 +98,19 @@ Settings are environment variables. The container reads them when it starts, so 
 | `MAX_HISTORY_RECORDS` | A pass stops without changes when Tautulli's history holds more entries than this | `500000` |
 | `TAUTULLI_API_KEY_FILE` | File holding the Tautulli API key, such as a Docker secret. It wins over `TAUTULLI_API_KEY` | _(unset)_ |
 | `PLEX_TOKEN_FILE` | File holding the Plex token, on the same terms as `TAUTULLI_API_KEY_FILE` | _(unset)_ |
+| `HTTP_PROXY` | Proxy for requests to `http://` addresses, such as `http://proxy.example:3128` | _(unset)_ |
+| `HTTPS_PROXY` | Proxy for requests to `https://` addresses | _(unset)_ |
+| `NO_PROXY` | Comma-separated hosts, domains or IP ranges reached without the proxy. Localhost is never proxied | _(unset)_ |
 
 | Mount | Description |
 | --- | --- |
 | `/config` | `state.json`, the Plex server the app pinned and how many items each library listed at the last pass. Keep it across updates. |
 
-tautulli-remap opens no port. [Configuration](docs/configuration.md) covers the run modes, starting passes from your own scheduler, reading the key and token from files, and the state volume.
+tautulli-remap opens no port. [Configuration](docs/configuration.md) covers the run modes, starting passes from your own scheduler, reading the key and token from files, the state volume and the outbound proxy.
 
 ## Security
 
-tautulli-remap opens no port, and connects out only to the Tautulli and Plex addresses you set. It never logs your API key or Plex token. It sends the token in a request header, and removes the key from every error it logs. Over a plain `http://` address, both cross your network unencrypted. Set `TAUTULLI_API_KEY_FILE` and `PLEX_TOKEN_FILE` to keep them out of `docker inspect`. The image runs as a non-root user and has no shell or package manager. [Security](docs/hardening.md) has a hardened compose setup and lists what the image contains.
+tautulli-remap opens no port, and connects out only to the Tautulli and Plex addresses you set, through the proxy you set if any. It never logs your API key or Plex token. It sends the token in a request header, and removes the key from every error it logs. Over a plain `http://` address, both cross your network unencrypted. Set `TAUTULLI_API_KEY_FILE` and `PLEX_TOKEN_FILE` to keep them out of `docker inspect`. The image runs as a non-root user and has no shell or package manager. [Security](docs/hardening.md) has a hardened compose setup and lists what the image contains.
 
 ## Troubleshooting
 

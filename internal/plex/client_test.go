@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL, masked.NewSecret("test-token"))
+	c, err := New(srv.URL, masked.NewSecret("test-token"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 }
 
 func TestNewRejectsBadURL(t *testing.T) {
-	if _, err := New("not a url\x7f", masked.NewSecret("tok")); err == nil {
+	if _, err := New("not a url\x7f", masked.NewSecret("tok"), nil); err == nil {
 		t.Error("New accepted a garbage URL")
 	}
 }
@@ -278,4 +279,31 @@ func TestResolveEpisodeShow(t *testing.T) {
 			t.Error("nil error on 401")
 		}
 	})
+}
+
+// TestNew_sendsThroughTheProxy pins that New hands its proxy to plexapi: the
+// proxy answers for a host that does not resolve.
+func TestNew_sendsThroughTheProxy(t *testing.T) {
+	var seen string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.URL.Host
+		_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"via-proxy"}}`))
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := New("http://plex.invalid:32400", masked.NewSecret("tok"), http.ProxyURL(proxyURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.Identity(t.Context())
+	if err != nil {
+		t.Fatalf("Identity: %v", err)
+	}
+	if id != "via-proxy" || seen != "plex.invalid:32400" {
+		t.Errorf("Identity = %q, proxy saw host %q; want via-proxy from plex.invalid:32400", id, seen)
+	}
 }

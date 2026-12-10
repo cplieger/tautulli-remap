@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -459,4 +462,80 @@ func TestLoad_maxHistoryRecordsFallsBackToDefault(t *testing.T) {
 			}
 		})
 	}
+}
+
+// setProxyEnv sets the three proxy keys in both spellings, so a lowercase
+// value in the test's own environment cannot shadow the uppercase one.
+func setProxyEnv(t *testing.T, httpProxy, httpsProxy, noProxy string) {
+	t.Helper()
+	for key, v := range map[string]string{"HTTP_PROXY": httpProxy, "HTTPS_PROXY": httpsProxy, "NO_PROXY": noProxy} {
+		t.Setenv(key, v)
+		t.Setenv(strings.ToLower(key), "")
+	}
+}
+
+func TestLoad_proxyFromEnvironment(t *testing.T) {
+	t.Setenv("TAUTULLI_API_KEY", "key")
+	t.Setenv("PLEX_TOKEN", "token")
+	setProxyEnv(t, "http://proxy.example:3128", "", "plex.example")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	for target, want := range map[string]string{
+		"http://tautulli.example:8181/api/v2": "http://proxy.example:3128",
+		"http://plex.example:32400/":          "",
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		got, err := cfg.Proxy(req)
+		if err != nil {
+			t.Fatalf("Proxy(%s) error: %v", target, err)
+		}
+		if gotS := urlString(got); gotS != want {
+			t.Errorf("Proxy(%s) = %q, want %q", target, gotS, want)
+		}
+	}
+}
+
+func TestLoad_noProxyDialsDirect(t *testing.T) {
+	t.Setenv("TAUTULLI_API_KEY", "key")
+	t.Setenv("PLEX_TOKEN", "token")
+	setProxyEnv(t, "", "", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	got, err := cfg.Proxy(httptest.NewRequest(http.MethodGet, "http://tautulli.example:8181/", nil))
+	if err != nil || got != nil {
+		t.Errorf("Proxy() = %v, %v; want nil, nil with no proxy set", got, err)
+	}
+}
+
+// TestLoad_malformedProxyRefusesToStart pins the start refusal: the error
+// names the key and never echoes the value, which can hold a password.
+func TestLoad_malformedProxyRefusesToStart(t *testing.T) {
+	t.Setenv("TAUTULLI_API_KEY", "key")
+	t.Setenv("PLEX_TOKEN", "token")
+	const value = "user:s3cret@proxy.example:3128"
+	setProxyEnv(t, "", value, "")
+
+	cfg, err := Load()
+	if err == nil {
+		t.Fatalf("Load() = %+v, nil; want a refusal for a malformed HTTPS_PROXY", cfg)
+	}
+	if !strings.Contains(err.Error(), "HTTPS_PROXY") {
+		t.Errorf("Load() error %q does not name HTTPS_PROXY", err)
+	}
+	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "proxy.example") {
+		t.Errorf("Load() error %q echoes the value", err)
+	}
+}
+
+func urlString(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return u.String()
 }

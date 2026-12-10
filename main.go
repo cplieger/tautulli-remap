@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -149,19 +150,24 @@ func finishTrigger(ctx context.Context, ok bool) int {
 
 // buildOrchestrator constructs the Plex, Tautulli, and Orchestrator instances
 // from cfg. The Plex client (plexapi) owns its own hardened transport;
-// Tautulli keeps the app-built one (2-minute budget, refuse-all redirects so
-// the API key never rides a hostile 3xx).
+// Tautulli keeps the app-built one (tautulliHTTPClient). Both send through
+// cfg.Proxy.
 func buildOrchestrator(cfg *appconfig.Config) (*orchestrator.Orchestrator, error) {
-	plexClient, err := plex.New(cfg.PlexURL, cfg.PlexToken)
+	plexClient, err := plex.New(cfg.PlexURL, cfg.PlexToken, cfg.Proxy)
 	if err != nil {
 		return nil, err
 	}
-	httpClient := &http.Client{
-		Timeout:       tautulli.ClientTimeout,
-		CheckRedirect: httpclient.RefuseAllRedirects,
-	}
-	tautulliClient := tautulli.New(cfg.TautulliURL, cfg.TautulliAPIKey.Reveal(), httpClient)
+	tautulliClient := tautulli.New(cfg.TautulliURL, cfg.TautulliAPIKey.Reveal(), tautulliHTTPClient(cfg.Proxy))
 	orch := orchestrator.New(plexClient, tautulliClient, cfg)
 	orch.StatePath = statePath
 	return orch, nil
+}
+
+// tautulliHTTPClient returns the Tautulli client's transport: a 2-minute
+// budget, refuse-all redirects so the API key never rides a hostile 3xx, and
+// proxy for every request (nil dials direct).
+func tautulliHTTPClient(proxy func(*http.Request) (*url.URL, error)) *http.Client {
+	hc := httpclient.New(tautulli.ClientTimeout, httpclient.WithProxy(proxy))
+	hc.CheckRedirect = httpclient.RefuseAllRedirects
+	return hc
 }
