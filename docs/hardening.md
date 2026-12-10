@@ -4,7 +4,7 @@ This page covers how tautulli-remap handles your Tautulli API key and Plex token
 
 ## Credentials and network
 
-- tautulli-remap opens no port. It connects out only to the Tautulli and Plex addresses you set.
+- tautulli-remap opens no port. It connects out only to the Tautulli and Plex addresses you set, through the proxy in `HTTP_PROXY` or `HTTPS_PROXY` if you set one.
 - It never logs the API key or the token. The startup line that lists the settings leaves both out.
 - The Plex token travels in the `X-Plex-Token` request header, never in the address. Tautulli's API takes its key in the address, so the app removes the key from every error message and log line.
 - Neither client follows a redirect, so the key and token never go to another host.

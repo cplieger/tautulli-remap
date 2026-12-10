@@ -1,6 +1,6 @@
 # Configuration
 
-This page covers the run modes, starting passes from your own scheduler, reading the API key and token from files, and the state volume. Every setting and its default is in the README's [Configuration reference](../README.md#configuration-reference).
+This page covers the run modes, starting passes from your own scheduler, reading the API key and token from files, the state volume and the outbound proxy. Every setting and its default is in the README's [Configuration reference](../README.md#configuration-reference).
 
 ## Run modes
 
@@ -66,6 +66,17 @@ tautulli-remap keeps its state file at `/config/state.json`, so map a host folde
 With a named Docker volume instead of a host folder, leave out the `user:` line. The image's `/config` folder belongs to the image's own user, so a new named volume starts writable for it.
 
 To reset the pinned server and the saved library counts, remove `state.json` from that folder, as [Start over](how-it-works.md#start-over) describes.
+
+## Outbound proxy
+
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` send the requests to Tautulli and Plex through a proxy. The app reads them once at start.
+
+- `HTTP_PROXY` is used for an `http://` address and `HTTPS_PROXY` for an `https://` one. Each must be an `http://` or `https://` address with a host and an optional port, such as `http://proxy.example:3128`. A user name and password before the host, such as `http://user:password@proxy.example:3128`, are sent to the proxy.
+- `NO_PROXY` lists hosts, domains or IP ranges, separated by commas, that are reached directly. Localhost and loopback addresses are never proxied. The app does not check `NO_PROXY`: an entry it cannot read is skipped, so that host goes through the proxy.
+- The lowercase forms `http_proxy`, `https_proxy` and `no_proxy` win over the uppercase ones when both are set.
+- A malformed `HTTP_PROXY` or `HTTPS_PROXY`, such as `proxy.example:3128` without `http://` or a `socks5://` address, stops the container at start. The log names the proxy settings you set and never shows their values, because a proxy address can hold a password.
+
+With none of them set, the app connects to Tautulli and Plex directly.
 
 ## Other settings
 

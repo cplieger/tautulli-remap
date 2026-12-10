@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/masked"
 	appconfig "github.com/cplieger/tautulli-remap/internal/config"
+	"github.com/cplieger/tautulli-remap/internal/tautulli"
 )
 
 // TestFinishTrigger pins the exit-code contract: a cancelled context means the
@@ -202,5 +204,49 @@ func TestRunResident_keeps_the_health_file_while_it_runs_and_removes_it_at_shutd
 				t.Errorf("health file after shutdown: %v, want it removed", err)
 			}
 		})
+	}
+}
+
+// TestTautulliHTTPClient_sendsThroughTheProxy pins that the Tautulli client
+// asks the proxy it was given, and still does not follow a redirect.
+func TestTautulliHTTPClient_sendsThroughTheProxy(t *testing.T) {
+	var seen string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.URL.String()
+		http.Redirect(w, r, "http://elsewhere.example/", http.StatusFound)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hc := tautulliHTTPClient(http.ProxyURL(proxyURL))
+	resp, err := hc.Get("http://tautulli.example:8181/api/v2?cmd=arnold")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("status = %d, want the 302 itself, not followed", resp.StatusCode)
+	}
+	if want := "http://tautulli.example:8181/api/v2?cmd=arnold"; seen != want {
+		t.Errorf("proxy saw %q, want %q", seen, want)
+	}
+	if hc.Timeout != tautulli.ClientTimeout {
+		t.Errorf("Timeout = %v, want %v", hc.Timeout, tautulli.ClientTimeout)
+	}
+}
+
+// TestTautulliHTTPClient_nilProxyDialsDirect pins that a nil proxy leaves the
+// transport with no Proxy, so the process environment is never consulted. A
+// request to an httptest server cannot show this: Go never proxies loopback.
+func TestTautulliHTTPClient_nilProxyDialsDirect(t *testing.T) {
+	tr, ok := tautulliHTTPClient(nil).Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", tautulliHTTPClient(nil).Transport)
+	}
+	if tr.Proxy != nil {
+		t.Error("Transport.Proxy is set; want nil so every request dials direct")
 	}
 }

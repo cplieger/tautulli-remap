@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/cplieger/go/masked"
@@ -35,9 +37,10 @@ type Client struct {
 
 // New builds the client for the given server URL and token. The library
 // validates the URL and installs the hardened transport (refuse-all
-// redirects, header-borne token, retry with Retry-After honoring).
-func New(plexURL string, token masked.Secret) (*Client, error) {
-	api, err := plexapi.New(plexURL, token)
+// redirects, header-borne token, retry with Retry-After honoring), which
+// sends through proxy; a nil proxy dials direct.
+func New(plexURL string, token masked.Secret, proxy func(*http.Request) (*url.URL, error)) (*Client, error) {
+	api, err := plexapi.New(plexURL, token, plexapi.WithProxy(proxy))
 	if err != nil {
 		return nil, fmt.Errorf("plex client: %w", err)
 	}

@@ -5,10 +5,13 @@ package config
 import (
 	"cmp"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 )
 
@@ -19,6 +22,9 @@ const DefaultMaxHistoryRecords = 500_000
 
 // Config holds the application configuration.
 type Config struct {
+	// Proxy picks the outbound proxy for each request to Tautulli and Plex,
+	// from HTTP_PROXY, HTTPS_PROXY and NO_PROXY. A nil URL dials direct.
+	Proxy             func(*http.Request) (*url.URL, error)
 	TautulliAPIKey    masked.Secret
 	PlexToken         masked.Secret
 	TautulliURL       string
@@ -49,8 +55,13 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxy, err := envx.Proxy(httpclient.ProxyFunc)
+	if err != nil {
+		return nil, err
+	}
 
 	return &Config{
+		Proxy:             proxy,
 		TautulliURL:       cmp.Or(envx.String("TAUTULLI_URL"), "http://tautulli:8181"),
 		TautulliAPIKey:    apiKey,
 		PlexURL:           cmp.Or(envx.String("PLEX_URL"), "http://plex:32400"),
