@@ -14,6 +14,7 @@ import (
 
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	appconfig "github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/orchestrator"
@@ -41,7 +42,12 @@ func main() {
 		case "health":
 			// Resident-idle yields Interval 0, which disables the lease: idle is
 			// healthy there, and a restart cannot fix a trigger that stopped firing.
-			lease := health.Lease{Interval: appconfig.RemapInterval(), Cycles: 3}
+			// Otherwise the lease counts in the cadence RunScheduler waits on.
+			iv := appconfig.RemapInterval()
+			if iv > 0 {
+				iv, _ = scheduler.Scheduled(iv).Every()
+			}
+			lease := health.Lease{Interval: iv, Cycles: 3}
 			health.RunProbe(markerPath, health.WithMaxAge(lease.Duration()))
 		case "trigger":
 			runTrigger()
