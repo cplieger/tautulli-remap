@@ -1,7 +1,9 @@
 package plex
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // The HTTP transport (retry, redirect refusal, status mapping, body caps)
@@ -150,20 +153,26 @@ func TestLibraryAll(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":3,"Metadata":[
+		_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":4,"Metadata":[
 			{"ratingKey":"100","title":"The Matrix","year":1999,
 			 "guid":"com.plexapp.agents.imdb://tt0133093?lang=en",
 			 "Guid":[{"id":"imdb://tt0133093"},{"id":"tmdb://603"}]},
-			{"ratingKey":"not-numeric","title":"Broken"},
+			{"ratingKey":"tr-canary-key","title":"Broken"},
+			{"ratingKey":"0102","title":"Leading zero"},
 			{"ratingKey":"101","title":"NoGUIDs","year":2001}]}}`))
 	})
+	var logs bytes.Buffer
+	capture.SwapDefault(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	got, err := c.LibraryAll(t.Context(), "7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The non-numeric entry is skipped; the other two map through.
+	// The non-canonical entries are skipped, never logged by key; the other two map through.
 	if len(got) != 2 {
-		t.Fatalf("LibraryAll = %d items, want 2 (invalid key skipped): %+v", len(got), got)
+		t.Fatalf("LibraryAll = %d items, want 2 (invalid keys skipped): %+v", len(got), got)
+	}
+	if out := logs.String(); strings.Contains(out, "tr-canary-key") || strings.Contains(out, "0102") {
+		t.Errorf("a skipped rating key reached the log: %q", out)
 	}
 	m := got[0]
 	if m.RatingKey != 100 || m.Title.Raw() != "The Matrix" || m.Year != 1999 {
@@ -187,8 +196,12 @@ func TestLibraryAll_NonNumericSectionKey(t *testing.T) {
 	c := newTestClient(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("request reached the server for an invalid section key")
 	})
-	if _, err := c.LibraryAll(t.Context(), "abc"); err == nil {
-		t.Error("nil error for non-numeric section key")
+	_, err := c.LibraryAll(t.Context(), "tr-canary-section")
+	if err == nil {
+		t.Fatal("nil error for non-numeric section key")
+	}
+	if strings.Contains(err.Error(), "tr-canary-section") {
+		t.Errorf("error %q quotes the section key", err)
 	}
 }
 

@@ -46,22 +46,6 @@ const (
 	methodTitleOnly   matchMethod = "title only"
 )
 
-// RatingKey is a Plex rating key (always a positive integer as string).
-type RatingKey string
-
-// IsValid returns true if the rating key is a non-empty string of ASCII digits.
-func (r RatingKey) IsValid() bool {
-	if r == "" {
-		return false
-	}
-	for _, c := range r {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // flexInt unmarshals a JSON number or a quoted numeric string into an int,
 // coercing empty, null, or otherwise non-numeric JSON values to zero.
 type flexInt int

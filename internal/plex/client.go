@@ -63,16 +63,14 @@ func (c *Client) LibrarySections(ctx context.Context) ([]remap.Section, error) {
 }
 
 // LibraryAll returns all items in the identified section, with rating keys
-// parsed and GUIDs normalized (unsupported formats dropped, entries with a
-// non-numeric rating key skipped with a warning). A non-nil error means the
-// section could not be fetched; callers must not mistake a partial outage
-// for missing content. An empty slice with a nil error is no evidence that
+// parsed and GUIDs normalized (unsupported formats dropped, entries whose
+// rating key is not canonical skipped with a warning that omits the key).
+// plexapi refuses a non-canonical section key with an error that omits it. A
+// non-nil error means the section could not be fetched; callers must not
+// mistake a partial outage for missing content. An empty slice with a nil error is no evidence that
 // the section is empty either: a section whose storage is unmounted lists no
 // rows with a 200, exactly as a genuinely empty one does.
 func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.LibItem, error) {
-	if !remap.RatingKey(sectionKey).IsValid() {
-		return nil, fmt.Errorf("invalid section key (non-numeric): %q", sectionKey)
-	}
 	items, err := c.api.SectionItems(ctx, plexapi.RatingKey(sectionKey))
 	if err != nil {
 		return nil, fmt.Errorf("fetch Plex library items: %w", err)
@@ -81,8 +79,8 @@ func (c *Client) LibraryAll(ctx context.Context, sectionKey string) ([]remap.Lib
 	for i := range items {
 		m := &items[i]
 		rk, err := strconv.Atoi(m.RatingKey)
-		if err != nil {
-			slog.Warn("invalid rating key", "key", m.RatingKey, "title", textsafe.Sanitize(m.Title))
+		if err != nil || plexapi.RatingKey(m.RatingKey).Validate() != nil {
+			slog.Warn("skipping a library item whose rating key is not canonical", "title", textsafe.Sanitize(m.Title))
 			continue
 		}
 		var guids []string
