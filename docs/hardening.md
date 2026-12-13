@@ -39,7 +39,7 @@ The image is `gcr.io/distroless/static-debian13:nonroot` with one static Go bina
 - [cplieger/go/health/v2](https://github.com/cplieger/go/tree/main/health), the health file and its probe
 - [cplieger/go/httpclient](https://github.com/cplieger/go/tree/main/httpclient), retrying Tautulli requests and key removal from errors
 - [cplieger/plexapi](https://github.com/cplieger/plexapi), the Plex client
-- [cplieger/go/scheduler](https://github.com/cplieger/go/tree/main/scheduler), the run lock
+- [cplieger/go/scheduler](https://github.com/cplieger/go/tree/main/scheduler), the timer and the run lock
 - [cplieger/go/filesafe](https://github.com/cplieger/go/tree/main/filesafe), the state file's atomic writes and bounded reads
 - [cplieger/go/envx](https://github.com/cplieger/go/tree/main/envx), reading the settings and secret files
 - [cplieger/go/slogx](https://github.com/cplieger/go/tree/main/slogx), the log setup

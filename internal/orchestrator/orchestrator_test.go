@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/masked"
@@ -1913,36 +1914,6 @@ func TestPaginationDelay_DefaultWhenUnset(t *testing.T) {
 	}
 }
 
-// TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure verifies a
-// scheduled run interrupted by shutdown is not logged as a failure, does not
-// count toward the failure threshold, and does not flip the health marker.
-func TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure(t *testing.T) {
-	buf := captureLogs(t)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // pre-cancelled on purpose; Background, not t.Context()
-
-	var falseCount int
-	setHealthy := func(healthy bool) {
-		if !healthy {
-			falseCount++
-		}
-	}
-
-	o := New(&fakePlex{}, &fakeTautulli{}, &config.Config{DryRun: true, RemapInterval: time.Hour})
-	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
-	o.StatePath = filepath.Join(t.TempDir(), "state.json")
-	o.RunScheduler(ctx, setHealthy)
-
-	out := buf.String()
-	if strings.Contains(out, "run failed") {
-		t.Errorf("shutdown-interrupted run logged a failure; want none. log:\n%s", out)
-	}
-	if falseCount != 0 {
-		t.Errorf("setHealthy(false) called %d times; a shutdown-interrupted run must not flip the marker unhealthy", falseCount)
-	}
-}
-
 // TestRun_CancelledContextReturnsFalse verifies a run cancelled mid-flight
 // reports failure, not success, even if history collection itself succeeded.
 func TestRun_CancelledContextReturnsFalse(t *testing.T) {
@@ -1958,18 +1929,19 @@ func TestRun_CancelledContextReturnsFalse(t *testing.T) {
 }
 
 // scriptedScheduler drives RunScheduler deterministically: each GetHistory
-// call consumes the next failPlan entry, cancelling once the plan is
-// exhausted so RunScheduler returns instead of ticking forever.
+// call records when it came and consumes the next failPlan entry, cancelling
+// once the plan is exhausted so that pass is a shutdown-interrupted one and
+// RunScheduler returns.
 type scriptedScheduler struct {
 	fakeTautulli
 	failPlan []bool
-	next     int
+	calls    []time.Time
 	cancel   context.CancelFunc
 }
 
 func (f *scriptedScheduler) GetHistory(_ context.Context, _ url.Values) (*tautulli.HistoryPage, error) {
-	i := f.next
-	f.next++
+	i := len(f.calls)
+	f.calls = append(f.calls, time.Now())
 	if i >= len(f.failPlan) {
 		f.cancel()
 		return nil, fmt.Errorf("scheduler stop after %d calls", i)
@@ -1980,70 +1952,95 @@ func (f *scriptedScheduler) GetHistory(_ context.Context, _ url.Values) (*tautul
 	return &tautulli.HistoryPage{}, nil
 }
 
-func TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures(t *testing.T) {
-	buf := captureLogs(t)
-
-	// Background, not t.Context(): cancel is both the scheduler's stop signal
-	// and the Cleanup safety net, so its lifetime is tied to Cleanup.
+// runScripted runs RunScheduler at interval over failPlan until the plan is
+// exhausted, and answers the scripted client and every verdict handed to
+// setHealthy, in order. Call it inside a synctest bubble, whose clock jumps to
+// each timer once the loop waits.
+func runScripted(t *testing.T, interval time.Duration, failPlan []bool) (*scriptedScheduler, []bool) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	ft := &scriptedScheduler{failPlan: []bool{true, true, true}, cancel: cancel}
-	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: time.Millisecond})
+	defer cancel()
+	ft := &scriptedScheduler{failPlan: failPlan, cancel: cancel}
+	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: interval})
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
 	o.StatePath = filepath.Join(t.TempDir(), "state.json")
+	var verdicts []bool
+	o.RunScheduler(ctx, func(healthy bool) { verdicts = append(verdicts, healthy) })
+	return ft, verdicts
+}
 
-	trueCount, falseCount := 0, 0
-	setHealthy := func(healthy bool) {
-		if healthy {
-			trueCount++
-		} else {
-			falseCount++
+// TestRunScheduler_PassAtStartThenOneIntervalAfterEach pins the schedule: the
+// first pass at once, each next one interval after the previous one ends.
+func TestRunScheduler_PassAtStartThenOneIntervalAfterEach(t *testing.T) {
+	buf := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Hour
+		start := time.Now()
+		ft, _ := runScripted(t, interval, []bool{true, true})
+		if len(ft.calls) != 3 {
+			t.Fatalf("RunScheduler ran %d passes, want 3; log:\n%s", len(ft.calls), buf.String())
 		}
-	}
-
-	o.RunScheduler(ctx, setHealthy)
-
-	out := buf.String()
-	if falseCount != 1 {
-		t.Errorf("setHealthy(false) called %d times, want 1 (flip once after 3 consecutive failures); log:\n%s", falseCount, out)
-	}
-	if trueCount < 1 {
-		t.Errorf("setHealthy(true) called %d times, want >=1 (initial mark healthy)", trueCount)
-	}
-	if !strings.Contains(out, "consecutive_failures=3") {
-		t.Errorf("expected a 'run failed' log at consecutive_failures=3; log:\n%s", out)
+		for i, at := range ft.calls {
+			if want := start.Add(time.Duration(i) * interval); !at.Equal(want) {
+				t.Errorf("pass %d came %v after start, want %v", i, at.Sub(start), want.Sub(start))
+			}
+		}
+	})
+	if !strings.Contains(buf.String(), "mode=scheduled") {
+		t.Errorf("expected the scheduled-mode shutdown line; log:\n%s", buf.String())
 	}
 }
 
-func TestRunScheduler_ResetsFailureCountOnSuccess(t *testing.T) {
+// TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure verifies a
+// scheduled run interrupted by shutdown is not logged as a failure, does not
+// count toward the failure threshold, and does not flip the health marker.
+func TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure(t *testing.T) {
 	buf := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		ft, verdicts := runScripted(t, time.Hour, nil)
+		if len(ft.calls) != 1 {
+			t.Fatalf("RunScheduler ran %d passes, want 1", len(ft.calls))
+		}
+		if !slices.Equal(verdicts, []bool{true}) {
+			t.Errorf("verdicts = %v, want [true] (the start verdict only)", verdicts)
+		}
+	})
+	if out := buf.String(); strings.Contains(out, "run failed") {
+		t.Errorf("shutdown-interrupted run logged a failure; want none. log:\n%s", out)
+	}
+}
 
-	// Background, not t.Context(): cancel is both the scheduler's stop signal
-	// and the Cleanup safety net, so its lifetime is tied to Cleanup.
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	// fail, fail, succeed (resets the counter), fail: never reaches the
-	// threshold of 3, so the marker must never flip unhealthy.
-	ft := &scriptedScheduler{failPlan: []bool{true, true, false, true}, cancel: cancel}
-	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: time.Millisecond})
-	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
-	o.StatePath = filepath.Join(t.TempDir(), "state.json")
-
-	falseCount := 0
-	setHealthy := func(healthy bool) {
-		if !healthy {
-			falseCount++
+// TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures pins the damping
+// threshold: each failed pass counts toward it, the third in a row turns the
+// verdict unhealthy, and the next good pass turns it healthy again.
+func TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures(t *testing.T) {
+	buf := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		_, verdicts := runScripted(t, time.Hour, []bool{true, true, true, false})
+		if want := []bool{true, false, true}; !slices.Equal(verdicts, want) {
+			t.Errorf("verdicts = %v, want %v (start, third failure, recovery); log:\n%s", verdicts, want, buf.String())
+		}
+	})
+	out := buf.String()
+	for _, want := range []string{"consecutive_failures=1", "consecutive_failures=2", "consecutive_failures=3", "retry_in=1h0m0s", "run complete"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q; log:\n%s", want, out)
 		}
 	}
+}
 
-	o.RunScheduler(ctx, setHealthy)
-
-	out := buf.String()
-	if falseCount != 0 {
-		t.Errorf("setHealthy(false) called %d times, want 0 (a success between failures resets the counter below the threshold); log:\n%s", falseCount, out)
-	}
-	if !strings.Contains(out, "run complete") {
-		t.Errorf("expected a 'run complete' log from the successful run; log:\n%s", out)
+// TestRunScheduler_ResetsFailureCountOnSuccess verifies a success between
+// failures resets the count: fail, fail, succeed, fail never reaches 3.
+func TestRunScheduler_ResetsFailureCountOnSuccess(t *testing.T) {
+	buf := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		_, verdicts := runScripted(t, time.Hour, []bool{true, true, false, true})
+		if slices.Contains(verdicts, false) {
+			t.Errorf("verdicts = %v, want no unhealthy one; log:\n%s", verdicts, buf.String())
+		}
+	})
+	if out := buf.String(); strings.Count(out, "consecutive_failures=1") != 2 {
+		t.Errorf("want consecutive_failures=1 on the first failure and again after the success; log:\n%s", out)
 	}
 }
 

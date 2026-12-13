@@ -507,18 +507,18 @@ func (o *Orchestrator) buildIndex(ctx context.Context) (remap.Index, bool) {
 	return idx, true
 }
 
-// RunScheduler implements the long-running scheduled mode. It reports its
+// RunScheduler implements the long-running scheduled mode: a pass at start,
+// then one RemapInterval after each pass ends, until ctx ends. It reports its
 // health verdict through setHealthy.
 func (o *Orchestrator) RunScheduler(ctx context.Context, setHealthy func(bool)) {
-	interval := o.cfg.RemapInterval
+	cadence := scheduler.Scheduled(o.cfg.RemapInterval)
+	interval, _ := cadence.Every()
 	slog.Info("scheduled mode", "interval", interval)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 
 	setHealthy(true)
 
 	failures := 0
-	doRun := func() {
+	doRun := func(ctx context.Context) {
 		ok := o.Run(ctx)
 		if ctx.Err() != nil {
 			// Shutdown interrupted the run; don't count it toward the
@@ -541,17 +541,9 @@ func (o *Orchestrator) RunScheduler(ctx context.Context, setHealthy func(bool)) 
 		}
 	}
 
-	doRun()
-
-	for {
-		select {
-		case <-ctx.Done():
-			slog.Info("shutting down", "mode", "scheduled", "cause", context.Cause(ctx))
-			return
-		case <-ticker.C:
-			doRun()
-		}
-	}
+	// A zero Last runs the first pass at once: the app keeps no last-run stamp.
+	scheduler.RunLoop(ctx, doRun, scheduler.LoopOptions{Cadence: cadence})
+	slog.Info("shutting down", "mode", "scheduled", "cause", context.Cause(ctx))
 }
 
 // collectTautulliItems retrieves all unique items from Tautulli watch history,

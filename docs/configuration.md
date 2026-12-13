@@ -6,7 +6,7 @@ This page covers the run modes, starting passes from your own scheduler, reading
 
 `REMAP_INTERVAL` decides when passes run.
 
-- A duration, such as `24h`, `6h30m` or `30m`, turns on the built-in timer. The first pass runs when the container starts, then one runs every interval.
+- A duration, such as `24h`, `6h30m` or `30m`, turns on the built-in timer. The first pass runs when the container starts, and each next pass one interval after the previous one ends. An interval under 1 second counts as 1 second.
 - `off`, `disabled`, `0` or `0s`, or no value at all, turns the timer off. The container stays running and healthy, and a pass runs only when something triggers it.
 - A value that is not a valid duration, or a negative one, logs a warning and works like `off`.
 
