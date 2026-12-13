@@ -201,8 +201,7 @@ func TestParseRemapInterval(t *testing.T) {
 // must warn. The negative case is the boundary partner of the silent "0h" case
 // above: it pins `d < 0` against a `d <= 0` mutation, which would wrongly warn
 // on and reject a zero-valued duration. The specific warning phrase
-// distinguishes the two rejection reasons. No warning may echo the value: a
-// typo in a secret-expanded setting would put the secret in the log.
+// distinguishes the two rejection reasons. No warning may echo the value.
 func TestParseRemapInterval_rejectsInvalid(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -210,7 +209,7 @@ func TestParseRemapInterval_rejectsInvalid(t *testing.T) {
 		wantWarning string
 	}{
 		{"unparseable value", "notaduration", "invalid REMAP_INTERVAL"},
-		{"credential-shaped value", "ghp_s3cr3tT0k3n", "invalid REMAP_INTERVAL"},
+		{"value from a secret expansion", "tr-canary", "invalid REMAP_INTERVAL"},
 		{"garbage with digits", "12parsecs", "invalid REMAP_INTERVAL"},
 		{"negative hours", "-5h", "negative REMAP_INTERVAL"},
 		{"negative compound", "-1h30m", "negative REMAP_INTERVAL"},
