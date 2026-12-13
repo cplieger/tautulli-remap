@@ -173,6 +173,7 @@ func ProcessHistoryRow(row *HistoryItem, items map[string]TautulliEntry) bool {
 				Title: row.Title, Year: year, MediaType: Movie, GUID: guid,
 			}
 		}
+		return false
 	case episode:
 		grandparentRatingKey := int(row.GrandparentRatingKey)
 		if grandparentRatingKey <= 0 {
@@ -190,8 +191,11 @@ func ProcessHistoryRow(row *HistoryItem, items map[string]TautulliEntry) bool {
 			showGUID = guid
 		}
 		return upsertShow(items, key, row, year, showGUID, episodeGUID)
+	default:
+		// History rows are plays, a movie or an episode, so a Show row is
+		// skipped like an unknown type.
+		return false
 	}
-	return false
 }
 
 // upsertShow inserts or merges a Show entry keyed by its grandparent rating
