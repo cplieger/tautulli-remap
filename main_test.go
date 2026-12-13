@@ -53,8 +53,8 @@ func TestFinishTrigger(t *testing.T) {
 }
 
 // An unknown subcommand is named by its position with the accepted list, never
-// echoed: a Compose command slot can hold a secret expansion. main exits, so
-// the test re-runs its own binary as the process under test.
+// echoed. main exits, so the test re-runs its own binary as the process under
+// test.
 func TestUnknownSubcommandNamesItsPositionNotItsValue(t *testing.T) {
 	const canary = "tr-canary"
 	if os.Getenv("TAUTULLI_REMAP_RUN_MAIN") == "1" {
