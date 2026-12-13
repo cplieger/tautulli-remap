@@ -88,7 +88,9 @@ func maxHistoryRecords() int {
 
 // parseRemapInterval accepts a Go duration or the sentinels
 // "off"/"disabled"/"0"/"0s", all mapping to 0 (resident-idle). Unparseable
-// values warn and default to off.
+// values warn and default to off. A warning never carries the value, nor
+// time.ParseDuration's error, which quotes it: a typo in a secret-expanded
+// setting would put the secret in the log.
 func parseRemapInterval(raw string) time.Duration {
 	trimmed := strings.TrimSpace(raw)
 	switch strings.ToLower(trimmed) {
@@ -97,12 +99,11 @@ func parseRemapInterval(raw string) time.Duration {
 	}
 	d, err := time.ParseDuration(trimmed)
 	if err != nil {
-		slog.Warn("invalid REMAP_INTERVAL, defaulting to off (resident-idle)",
-			"value", raw, "error", err)
+		slog.Warn("invalid REMAP_INTERVAL, defaulting to off (resident-idle)")
 		return 0
 	}
 	if d < 0 {
-		slog.Warn("negative REMAP_INTERVAL, defaulting to off", "value", raw)
+		slog.Warn("negative REMAP_INTERVAL, defaulting to off")
 		return 0
 	}
 	return d
