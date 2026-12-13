@@ -1,9 +1,9 @@
 package remap
 
 import (
-	"encoding/json"
-	"strconv"
+	"math"
 
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -62,35 +62,25 @@ func (r RatingKey) IsValid() bool {
 	return true
 }
 
-// flexInt unmarshals a JSON number or a quoted numeric string into an int,
-// coercing empty, null, or otherwise non-numeric JSON values to zero.
+// flexInt reads a Tautulli number-or-string field as an int. Any value that is
+// not a whole number in [0, math.MaxInt] reads as 0, which matches no key: a
+// fraction or a negative is never truncated into a wrong one.
 type flexInt int
+
+// flexIntPolicy is jsonx.TolerantZero widened to the full int range, with a
+// malformed string zeroed too: it rejects nothing, so no *jsonx.ParseError,
+// whose text quotes the value, can reach a caller. FuzzFlexIntUnmarshal pins it.
+var flexIntPolicy = func() jsonx.Policy {
+	p := jsonx.TolerantZero()
+	p.MaxValue = math.MaxInt
+	p.MalformedString = jsonx.Zero
+	return p
+}()
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (f *flexInt) UnmarshalJSON(data []byte) error {
-	var raw any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	switch val := raw.(type) {
-	case float64:
-		*f = flexInt(int(val))
-	case string:
-		if val == "" {
-			*f = 0
-			return nil
-		}
-		n, err := strconv.Atoi(val)
-		if err != nil {
-			*f = 0
-			return nil
-		}
-		*f = flexInt(n)
-	case nil:
-		*f = 0
-	default:
-		*f = 0
-	}
+	n, _ := jsonx.ParseInt64(data, flexIntPolicy)
+	*f = flexInt(n)
 	return nil
 }
 

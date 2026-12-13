@@ -16,6 +16,11 @@ func TestFlexIntUnmarshalJSON(t *testing.T) {
 		{"empty string", `""`, 0},
 		{"null", "null", 0},
 		{"invalid string", `"abc"`, 0},
+		{"padded string", `" 12 "`, 12},
+		{"fraction is not truncated", "1.5", 0},
+		{"fractional string is not truncated", `"1.5"`, 0},
+		{"negative", "-1", 0},
+		{"above 2^53 is exact", "9007199254740993", 9007199254740993},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,9 +107,13 @@ func TestFlexIntUnmarshalJSON_nonNumericTypesCoerceToZero(t *testing.T) {
 	}
 }
 
-func TestFlexIntUnmarshalJSON_malformedReturnsError(t *testing.T) {
-	var f flexInt
-	if err := f.UnmarshalJSON([]byte("{")); err == nil {
-		t.Error("UnmarshalJSON of malformed JSON should return an error")
+// UnmarshalJSON never errors, so no jsonx error text, which quotes the value,
+// reaches a log; a malformed token reads as 0.
+func TestFlexIntUnmarshalJSON_malformedReadsZero(t *testing.T) {
+	for _, in := range []string{"{", `"unterminated`, `"\x"`} {
+		f := flexInt(99)
+		if err := f.UnmarshalJSON([]byte(in)); err != nil || f != 0 {
+			t.Errorf("UnmarshalJSON(%s) = %d, %v; want 0, nil", in, f, err)
+		}
 	}
 }
