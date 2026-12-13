@@ -201,7 +201,8 @@ func TestParseRemapInterval(t *testing.T) {
 // must warn. The negative case is the boundary partner of the silent "0h" case
 // above: it pins `d < 0` against a `d <= 0` mutation, which would wrongly warn
 // on and reject a zero-valued duration. The specific warning phrase
-// distinguishes the two rejection reasons.
+// distinguishes the two rejection reasons. No warning may echo the value: a
+// typo in a secret-expanded setting would put the secret in the log.
 func TestParseRemapInterval_rejectsInvalid(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -209,6 +210,7 @@ func TestParseRemapInterval_rejectsInvalid(t *testing.T) {
 		wantWarning string
 	}{
 		{"unparseable value", "notaduration", "invalid REMAP_INTERVAL"},
+		{"credential-shaped value", "ghp_s3cr3tT0k3n", "invalid REMAP_INTERVAL"},
 		{"garbage with digits", "12parsecs", "invalid REMAP_INTERVAL"},
 		{"negative hours", "-5h", "negative REMAP_INTERVAL"},
 		{"negative compound", "-1h30m", "negative REMAP_INTERVAL"},
@@ -220,8 +222,12 @@ func TestParseRemapInterval_rejectsInvalid(t *testing.T) {
 			if got != 0 {
 				t.Errorf("parseRemapInterval(%q) = %v, want 0 (off)", tt.raw, got)
 			}
-			if logs := getLogs(); !strings.Contains(logs, tt.wantWarning) {
+			logs := getLogs()
+			if !strings.Contains(logs, tt.wantWarning) {
 				t.Errorf("parseRemapInterval(%q) missing %q warning; logs=%q", tt.raw, tt.wantWarning, logs)
+			}
+			if strings.Contains(logs, tt.raw) {
+				t.Errorf("parseRemapInterval(%q) echoed the value; logs=%q", tt.raw, logs)
 			}
 		})
 	}
