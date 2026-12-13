@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +49,33 @@ func TestFinishTrigger(t *testing.T) {
 				t.Errorf("finishTrigger code = %d, want %d", code, tt.wantCode)
 			}
 		})
+	}
+}
+
+// An unknown subcommand is named by its position with the accepted list, never
+// echoed: a Compose command slot can hold a secret expansion. main exits, so
+// the test re-runs its own binary as the process under test.
+func TestUnknownSubcommandNamesItsPositionNotItsValue(t *testing.T) {
+	const canary = "tr-canary"
+	if os.Getenv("TAUTULLI_REMAP_RUN_MAIN") == "1" {
+		os.Args = []string{"tautulli-remap", canary}
+		main()
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUnknownSubcommandNamesItsPositionNotItsValue$")
+	cmd.Env = append(os.Environ(), "TAUTULLI_REMAP_RUN_MAIN=1")
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+		t.Fatalf("unknown subcommand: err = %v, want exit 2; output %q", err, out)
+	}
+	for _, want := range []string{"invalid subcommand at argument 1", "health, trigger"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("diagnostic = %q, want it to contain %q", out, want)
+		}
+	}
+	if strings.Contains(string(out), canary) {
+		t.Errorf("diagnostic = %q carries the rejected argument", out)
 	}
 }
 
