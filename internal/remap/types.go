@@ -63,17 +63,16 @@ func (r RatingKey) IsValid() bool {
 }
 
 // flexInt reads a Tautulli number-or-string field as an int. Any value that is
-// not a whole number in [0, math.MaxInt] reads as 0, which matches no key: a
-// fraction or a negative is never truncated into a wrong one.
+// not a whole number in [0, math.MaxInt] reads as 0: a fraction or a negative
+// is never truncated.
 type flexInt int
 
-// flexIntPolicy is jsonx.TolerantZero widened to the full int range, with a
-// malformed string zeroed too: it rejects nothing, so no *jsonx.ParseError,
-// whose text quotes the value, can reach a caller. FuzzFlexIntUnmarshal pins it.
+// flexIntPolicy is jsonx.TolerantZero widened to the full int range.
+// UnmarshalJSON drops ParseInt64's error, whose text quotes the value, so a
+// malformed token reads 0.
 var flexIntPolicy = func() jsonx.Policy {
 	p := jsonx.TolerantZero()
 	p.MaxValue = math.MaxInt
-	p.MalformedString = jsonx.Zero
 	return p
 }()
 

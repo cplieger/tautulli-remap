@@ -17,6 +17,8 @@ func TestFlexIntUnmarshalJSON(t *testing.T) {
 		{"null", "null", 0},
 		{"invalid string", `"abc"`, 0},
 		{"padded string", `" 12 "`, 12},
+		{"quoted integral float", `"1.0"`, 1},
+		{"quoted exponent", `"1e2"`, 100},
 		{"fraction is not truncated", "1.5", 0},
 		{"fractional string is not truncated", `"1.5"`, 0},
 		{"negative", "-1", 0},
