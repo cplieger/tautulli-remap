@@ -1929,19 +1929,21 @@ func TestRun_CancelledContextReturnsFalse(t *testing.T) {
 }
 
 // scriptedScheduler drives RunScheduler deterministically: each GetHistory
-// call records when it came and consumes the next failPlan entry, cancelling
-// once the plan is exhausted so that pass is a shutdown-interrupted one and
-// RunScheduler returns.
+// call records when it came, takes passTime, and consumes the next failPlan
+// entry, cancelling once the plan is exhausted so that pass is a
+// shutdown-interrupted one and RunScheduler returns.
 type scriptedScheduler struct {
 	fakeTautulli
 	failPlan []bool
 	calls    []time.Time
 	cancel   context.CancelFunc
+	passTime time.Duration
 }
 
 func (f *scriptedScheduler) GetHistory(_ context.Context, _ url.Values) (*tautulli.HistoryPage, error) {
 	i := len(f.calls)
 	f.calls = append(f.calls, time.Now())
+	time.Sleep(f.passTime)
 	if i >= len(f.failPlan) {
 		f.cancel()
 		return nil, fmt.Errorf("scheduler stop after %d calls", i)
@@ -1952,15 +1954,15 @@ func (f *scriptedScheduler) GetHistory(_ context.Context, _ url.Values) (*tautul
 	return &tautulli.HistoryPage{}, nil
 }
 
-// runScripted runs RunScheduler at interval over failPlan until the plan is
-// exhausted, and answers the scripted client and every verdict handed to
-// setHealthy, in order. Call it inside a synctest bubble, whose clock jumps to
-// each timer once the loop waits.
-func runScripted(t *testing.T, interval time.Duration, failPlan []bool) (*scriptedScheduler, []bool) {
+// runScripted runs RunScheduler at interval over failPlan, each pass taking
+// passTime, until the plan is exhausted, and answers the scripted client and
+// every verdict handed to setHealthy, in order. Call it inside a synctest
+// bubble, whose clock jumps to each timer once the loop waits.
+func runScripted(t *testing.T, interval, passTime time.Duration, failPlan []bool) (*scriptedScheduler, []bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ft := &scriptedScheduler{failPlan: failPlan, cancel: cancel}
+	ft := &scriptedScheduler{failPlan: failPlan, cancel: cancel, passTime: passTime}
 	o := New(&fakePlex{}, ft, &config.Config{DryRun: true, RemapInterval: interval})
 	o.RunLockPath = filepath.Join(t.TempDir(), "remap.lock")
 	o.StatePath = filepath.Join(t.TempDir(), "state.json")
@@ -1970,19 +1972,25 @@ func runScripted(t *testing.T, interval time.Duration, failPlan []bool) (*script
 }
 
 // TestRunScheduler_PassAtStartThenOneIntervalAfterEach pins the schedule: the
-// first pass at once, each next one interval after the previous one ends.
+// first pass at once, each next one interval after the previous one ends. A
+// non-zero pass time is what tells that from a fixed grid counted from start.
 func TestRunScheduler_PassAtStartThenOneIntervalAfterEach(t *testing.T) {
 	buf := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		const interval = time.Hour
+		const interval, passTime = time.Hour, 10 * time.Minute
 		start := time.Now()
-		ft, _ := runScripted(t, interval, []bool{true, true})
+		ft, _ := runScripted(t, interval, passTime, []bool{false, false})
 		if len(ft.calls) != 3 {
 			t.Fatalf("RunScheduler ran %d passes, want 3; log:\n%s", len(ft.calls), buf.String())
 		}
 		for i, at := range ft.calls {
-			if want := start.Add(time.Duration(i) * interval); !at.Equal(want) {
+			if want := start.Add(time.Duration(i) * (interval + passTime)); !at.Equal(want) {
 				t.Errorf("pass %d came %v after start, want %v", i, at.Sub(start), want.Sub(start))
+			}
+		}
+		for _, at := range ft.calls[1:] {
+			if want := "next_run_at=" + at.UTC().Format(time.RFC3339); !strings.Contains(buf.String(), want) {
+				t.Errorf("log lacks %q, the next pass's real start; log:\n%s", want, buf.String())
 			}
 		}
 	})
@@ -1997,7 +2005,7 @@ func TestRunScheduler_PassAtStartThenOneIntervalAfterEach(t *testing.T) {
 func TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure(t *testing.T) {
 	buf := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		ft, verdicts := runScripted(t, time.Hour, nil)
+		ft, verdicts := runScripted(t, time.Hour, 0, nil)
 		if len(ft.calls) != 1 {
 			t.Fatalf("RunScheduler ran %d passes, want 1", len(ft.calls))
 		}
@@ -2016,7 +2024,7 @@ func TestRunScheduler_ShutdownInterruptedRunNotCountedAsFailure(t *testing.T) {
 func TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures(t *testing.T) {
 	buf := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		_, verdicts := runScripted(t, time.Hour, []bool{true, true, true, false})
+		_, verdicts := runScripted(t, time.Hour, 0, []bool{true, true, true, false})
 		if want := []bool{true, false, true}; !slices.Equal(verdicts, want) {
 			t.Errorf("verdicts = %v, want %v (start, third failure, recovery); log:\n%s", verdicts, want, buf.String())
 		}
@@ -2034,7 +2042,7 @@ func TestRunScheduler_FlipsUnhealthyAfterConsecutiveFailures(t *testing.T) {
 func TestRunScheduler_ResetsFailureCountOnSuccess(t *testing.T) {
 	buf := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		_, verdicts := runScripted(t, time.Hour, []bool{true, true, false, true})
+		_, verdicts := runScripted(t, time.Hour, 0, []bool{true, true, false, true})
 		if slices.Contains(verdicts, false) {
 			t.Errorf("verdicts = %v, want no unhealthy one; log:\n%s", verdicts, buf.String())
 		}
