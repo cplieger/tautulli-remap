@@ -171,7 +171,13 @@ func TestLibraryAll(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("LibraryAll = %d items, want 2 (invalid keys skipped): %+v", len(got), got)
 	}
-	if out := logs.String(); strings.Contains(out, "tr-canary-key") || strings.Contains(out, "0102") {
+	out := logs.String()
+	for _, want := range []string{"skipping a library item whose rating key is not canonical", "Broken", "Leading zero"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log = %q, want it to contain %q", out, want)
+		}
+	}
+	if strings.Contains(out, "tr-canary-key") || strings.Contains(out, "0102") {
 		t.Errorf("a skipped rating key reached the log: %q", out)
 	}
 	m := got[0]
