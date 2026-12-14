@@ -52,7 +52,8 @@ func main() {
 		case "trigger":
 			runTrigger()
 		default:
-			slog.Error("unknown subcommand", "arg", os.Args[1], "valid", "health, trigger")
+			// The argument is not echoed: a Compose command slot can expand a secret.
+			slog.Error("invalid subcommand at argument 1", "valid", "health, trigger")
 			os.Exit(2)
 		}
 	}
