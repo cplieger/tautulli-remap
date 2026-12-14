@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -123,7 +122,7 @@ func (c *Client) send(ctx context.Context, cmd string, extra url.Values) ([]byte
 		httpclient.DrainClose(resp.Body)
 		return nil, fmt.Errorf("tautulli %s: HTTP %d", cmd, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTautulliBody))
+	body, err := httpclient.ReadLimitedBody(resp.Body, maxTautulliBody)
 	if err != nil {
 		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.RedactSecret(err, c.apiKey))
 	}

@@ -3,6 +3,7 @@ package tautulli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
@@ -51,6 +53,21 @@ func TestAPI_Success(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "success") {
 		t.Errorf("unexpected body: %s", body)
+	}
+}
+
+// An answer past the body cap fails as too large, never as a truncated body
+// that then fails to parse.
+func TestBackup_OverSizeAnswerIsTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(bytes.Repeat([]byte(" "), maxTautulliBody+1))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(srv.URL, "testkey", srv.Client())
+	err := c.Backup(t.Context())
+	if tooLarge, ok := errors.AsType[*httpclient.ResponseTooLargeError](err); !ok || tooLarge.Limit() != maxTautulliBody {
+		t.Fatalf("Backup over-size answer: err = %v, want *httpclient.ResponseTooLargeError at the cap", err)
 	}
 }
 

@@ -20,23 +20,21 @@ func FuzzFlexIntUnmarshal(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var fi flexInt
 		if err := fi.UnmarshalJSON(data); err != nil {
-			return
+			t.Fatalf("UnmarshalJSON returned an error: %v", err)
 		}
-		// Round-trip stability for values within float64 safe integer range (±2^53).
-		const maxSafe = 1 << 53
-		v := int(fi)
-		if v > -maxSafe && v < maxSafe {
-			out, err := json.Marshal(fi)
-			if err != nil {
-				t.Fatalf("marshal failed: %v", err)
-			}
-			var fi2 flexInt
-			if err := fi2.UnmarshalJSON(out); err != nil {
-				t.Fatalf("re-unmarshal failed: %v", err)
-			}
-			if fi != fi2 {
-				t.Errorf("round-trip mismatch: %d != %d (marshaled as %s)", fi, fi2, out)
-			}
+		if fi < 0 {
+			t.Fatalf("UnmarshalJSON(%q) = %d, want a non-negative value", data, fi)
+		}
+		out, err := json.Marshal(fi)
+		if err != nil {
+			t.Fatalf("marshal failed: %v", err)
+		}
+		var fi2 flexInt
+		if err := fi2.UnmarshalJSON(out); err != nil {
+			t.Fatalf("re-unmarshal failed: %v", err)
+		}
+		if fi != fi2 {
+			t.Errorf("round-trip mismatch: %d != %d (marshaled as %s)", fi, fi2, out)
 		}
 	})
 }
