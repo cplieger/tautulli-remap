@@ -68,24 +68,6 @@ func TestParseMediaType(t *testing.T) {
 	}
 }
 
-func TestRatingKeyIsValid(t *testing.T) {
-	tests := []struct {
-		input RatingKey
-		want  bool
-	}{
-		{"42", true},
-		{"0", true},
-		{"", false},
-		{"-1", false},
-		{"abc", false},
-	}
-	for _, tt := range tests {
-		if got := tt.input.IsValid(); got != tt.want {
-			t.Errorf("RatingKey(%q).IsValid() = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
 func TestFlexIntUnmarshalJSON_nonNumericTypesCoerceToZero(t *testing.T) {
 	tests := []struct {
 		name string

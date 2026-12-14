@@ -39,35 +39,6 @@ func FuzzFlexIntUnmarshal(f *testing.F) {
 	})
 }
 
-// FuzzRatingKey_IsValid pins the security contract of RatingKey.IsValid: the
-// app interpolates rating keys straight into Plex/Tautulli URL paths, so any
-// key IsValid accepts must be safe there. The invariant is that an accepted
-// key is non-empty and contains only ASCII digits, which excludes every
-// path-traversal or separator character ('/', '.', '?', whitespace, ...).
-func FuzzRatingKey_IsValid(f *testing.F) {
-	f.Add("42")
-	f.Add("0")
-	f.Add("")
-	f.Add("-1")
-	f.Add("abc")
-	f.Add("../../../etc/passwd")
-	f.Add("12/34")
-	f.Add("9999999999999999999999")
-	f.Fuzz(func(t *testing.T, s string) {
-		if !RatingKey(s).IsValid() {
-			return
-		}
-		if s == "" {
-			t.Errorf("IsValid() accepted the empty string")
-		}
-		for _, c := range s {
-			if c < '0' || c > '9' {
-				t.Errorf("IsValid(%q) accepted a key containing non-digit %q", s, c)
-			}
-		}
-	})
-}
-
 func FuzzNormalizeGUID(f *testing.F) {
 	f.Add("imdb://tt1234567")
 	f.Add("com.plexapp.agents.imdb://tt1234567?lang=en")

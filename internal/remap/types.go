@@ -46,22 +46,6 @@ const (
 	methodTitleOnly   matchMethod = "title only"
 )
 
-// RatingKey is a Plex rating key (always a positive integer as string).
-type RatingKey string
-
-// IsValid returns true if the rating key is a non-empty string of ASCII digits.
-func (r RatingKey) IsValid() bool {
-	if r == "" {
-		return false
-	}
-	for _, c := range r {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // flexInt reads a Tautulli number-or-string field as an int. Any value that is
 // not a whole number in [0, math.MaxInt] reads as 0: a fraction or a negative
 // is never truncated.
