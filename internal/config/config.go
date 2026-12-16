@@ -47,11 +47,11 @@ func RemapInterval() time.Duration {
 func Load() (*Config, error) {
 	interval := RemapInterval()
 
-	apiKey, err := requireSecret("TAUTULLI_API_KEY")
+	apiKey, err := envx.Secret("TAUTULLI_API_KEY")
 	if err != nil {
 		return nil, err
 	}
-	token, err := requireSecret("PLEX_TOKEN")
+	token, err := envx.Secret("PLEX_TOKEN")
 	if err != nil {
 		return nil, err
 	}
@@ -125,20 +125,4 @@ func (cfg *Config) Log() {
 		"remap_interval", mode,
 		"max_history_records", cfg.MaxHistoryRecords,
 	)
-}
-
-// requireSecret reads a required secret via envx.Secret (its KEY_FILE
-// companion wins when set) and returns *envx.MissingError if absent. A
-// whitespace-only value is returned unchanged but warns, since it will fail
-// upstream authentication.
-func requireSecret(key envx.Key) (masked.Secret, error) {
-	v, err := envx.Secret(key)
-	if err != nil {
-		return masked.Secret{}, err
-	}
-	if strings.TrimSpace(v.Reveal()) == "" {
-		slog.Warn("required secret is set but contains only whitespace; requests will fail authentication",
-			"key", key)
-	}
-	return v, nil
 }

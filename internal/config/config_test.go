@@ -345,51 +345,27 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 	}
 }
 
-// TestLoad_whitespaceOnlySecretWarnsButProceeds pins the branch that separates a
-// missing required secret (empty value -> MissingEnvError) from a present-but-blank
-// one (whitespace-only -> loaded verbatim, with a warning). A whitespace-only
-// TAUTULLI_API_KEY or PLEX_TOKEN must NOT fail Load; Load returns the value
-// unchanged and emits the "contains only whitespace" warning naming that key. A
-// non-blank secret must load without the warning. This guards each
-// strings.TrimSpace(x) == "" check against a negation mutation, which would warn
-// on every real secret and stay silent on the blank ones.
-func TestLoad_whitespaceOnlySecretWarnsButProceeds(t *testing.T) {
+// TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
+// required secret holding only spaces, tabs or other invisible characters:
+// Load refuses it as envx.ErrBlankSecret naming that key, the first one read
+// when both are blank, since such a value would only fail upstream
+// authentication.
+func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 	tests := []struct {
-		name          string
-		apiKey        string
-		token         string
-		wantAPIWarn   bool
-		wantTokenWarn bool
+		name, apiKey, token, wantKey string
 	}{
-		{"non-blank secrets warn on neither", "real-key", "real-token", false, false},
-		{"whitespace api key warns on tautulli only", "   ", "real-token", true, false},
-		{"tab-only plex token warns on plex only", "real-key", "\t", false, true},
-		{"both blank warn on both", " ", "  ", true, true},
+		{"a whitespace api key", "   ", "real-token", "TAUTULLI_API_KEY"},
+		{"a tab-only plex token", "real-key", "\t", "PLEX_TOKEN"},
+		{"both blank", " ", "  ", "TAUTULLI_API_KEY"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			getLogs := captureLogs(t)
 			t.Setenv("TAUTULLI_API_KEY", tt.apiKey)
 			t.Setenv("PLEX_TOKEN", tt.token)
 
-			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("Load() error = %v, want nil (a whitespace-only secret must not fail Load)", err)
-			}
-			if cfg.TautulliAPIKey.Reveal() != tt.apiKey {
-				t.Errorf("TautulliAPIKey = %q, want %q loaded verbatim", cfg.TautulliAPIKey.Reveal(), tt.apiKey)
-			}
-			if cfg.PlexToken.Reveal() != tt.token {
-				t.Errorf("PlexToken = %q, want %q loaded verbatim", cfg.PlexToken.Reveal(), tt.token)
-			}
-			logs := getLogs()
-			gotAPIWarn := strings.Contains(logs, "only whitespace") && strings.Contains(logs, "key=TAUTULLI_API_KEY")
-			if gotAPIWarn != tt.wantAPIWarn {
-				t.Errorf("TAUTULLI_API_KEY whitespace warning = %v, want %v; logs=%q", gotAPIWarn, tt.wantAPIWarn, logs)
-			}
-			gotTokenWarn := strings.Contains(logs, "only whitespace") && strings.Contains(logs, "key=PLEX_TOKEN")
-			if gotTokenWarn != tt.wantTokenWarn {
-				t.Errorf("PLEX_TOKEN whitespace warning = %v, want %v; logs=%q", gotTokenWarn, tt.wantTokenWarn, logs)
+			_, err := Load()
+			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") {
+				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
 			}
 		})
 	}
