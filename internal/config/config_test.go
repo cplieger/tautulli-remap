@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +18,11 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// TestMain clears the proxy settings, so a proxy in the shell running the
-// tests cannot make Load refuse in a test that sets none.
+// TestMain clears the proxy settings and the secrets' file settings, so a
+// proxy or a secret file in the shell running the tests cannot make Load
+// refuse, or read another secret, in a test that sets none.
 func TestMain(m *testing.M) {
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "TAUTULLI_API_KEY_FILE", "PLEX_TOKEN_FILE"} {
 		_ = os.Unsetenv(key)
 	}
 	os.Exit(m.Run())
@@ -345,51 +347,34 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 	}
 }
 
-// TestLoad_whitespaceOnlySecretWarnsButProceeds pins the branch that separates a
-// missing required secret (empty value -> MissingEnvError) from a present-but-blank
-// one (whitespace-only -> loaded verbatim, with a warning). A whitespace-only
-// TAUTULLI_API_KEY or PLEX_TOKEN must NOT fail Load; Load returns the value
-// unchanged and emits the "contains only whitespace" warning naming that key. A
-// non-blank secret must load without the warning. This guards each
-// strings.TrimSpace(x) == "" check against a negation mutation, which would warn
-// on every real secret and stay silent on the blank ones.
-func TestLoad_whitespaceOnlySecretWarnsButProceeds(t *testing.T) {
+// TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
+// required secret holding only spaces, tabs or other invisible characters,
+// inline or in its file: Load refuses it as envx.ErrBlankSecret naming that
+// key, since such a value would only fail upstream authentication. A blank
+// file beside a valid inline value is refused too, never a fallback.
+func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 	tests := []struct {
-		name          string
-		apiKey        string
-		token         string
-		wantAPIWarn   bool
-		wantTokenWarn bool
+		name, apiKey, token, tokenFile, wantKey string
 	}{
-		{"non-blank secrets warn on neither", "real-key", "real-token", false, false},
-		{"whitespace api key warns on tautulli only", "   ", "real-token", true, false},
-		{"tab-only plex token warns on plex only", "real-key", "\t", false, true},
-		{"both blank warn on both", " ", "  ", true, true},
+		{"a whitespace api key", "   ", "real-token", "", "TAUTULLI_API_KEY"},
+		{"a tab-only plex token", "real-key", "\t", "", "PLEX_TOKEN"},
+		{"a byte-order mark in the plex token's file beside a valid token", "real-key", "real-token", "\ufeff", "PLEX_TOKEN"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			getLogs := captureLogs(t)
 			t.Setenv("TAUTULLI_API_KEY", tt.apiKey)
 			t.Setenv("PLEX_TOKEN", tt.token)
+			if tt.tokenFile != "" {
+				path := filepath.Join(t.TempDir(), "plex_token")
+				if err := os.WriteFile(path, []byte(tt.tokenFile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PLEX_TOKEN_FILE", path)
+			}
 
-			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("Load() error = %v, want nil (a whitespace-only secret must not fail Load)", err)
-			}
-			if cfg.TautulliAPIKey.Reveal() != tt.apiKey {
-				t.Errorf("TautulliAPIKey = %q, want %q loaded verbatim", cfg.TautulliAPIKey.Reveal(), tt.apiKey)
-			}
-			if cfg.PlexToken.Reveal() != tt.token {
-				t.Errorf("PlexToken = %q, want %q loaded verbatim", cfg.PlexToken.Reveal(), tt.token)
-			}
-			logs := getLogs()
-			gotAPIWarn := strings.Contains(logs, "only whitespace") && strings.Contains(logs, "key=TAUTULLI_API_KEY")
-			if gotAPIWarn != tt.wantAPIWarn {
-				t.Errorf("TAUTULLI_API_KEY whitespace warning = %v, want %v; logs=%q", gotAPIWarn, tt.wantAPIWarn, logs)
-			}
-			gotTokenWarn := strings.Contains(logs, "only whitespace") && strings.Contains(logs, "key=PLEX_TOKEN")
-			if gotTokenWarn != tt.wantTokenWarn {
-				t.Errorf("PLEX_TOKEN whitespace warning = %v, want %v; logs=%q", gotTokenWarn, tt.wantTokenWarn, logs)
+			_, err := Load()
+			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") && !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+" from ") {
+				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
 			}
 		})
 	}
