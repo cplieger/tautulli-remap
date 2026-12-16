@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +18,11 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// TestMain clears the proxy settings, so a proxy in the shell running the
-// tests cannot make Load refuse in a test that sets none.
+// TestMain clears the proxy settings and the secrets' file settings, so a
+// proxy or a secret file in the shell running the tests cannot make Load
+// refuse, or read another secret, in a test that sets none.
 func TestMain(m *testing.M) {
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "TAUTULLI_API_KEY_FILE", "PLEX_TOKEN_FILE"} {
 		_ = os.Unsetenv(key)
 	}
 	os.Exit(m.Run())
@@ -346,25 +348,32 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 }
 
 // TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
-// required secret holding only spaces, tabs or other invisible characters:
-// Load refuses it as envx.ErrBlankSecret naming that key, the first one read
-// when both are blank, since such a value would only fail upstream
-// authentication.
+// required secret holding only spaces, tabs or other invisible characters,
+// inline or in its file: Load refuses it as envx.ErrBlankSecret naming that
+// key, since such a value would only fail upstream authentication. A blank
+// file beside a valid inline value is refused too, never a fallback.
 func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 	tests := []struct {
-		name, apiKey, token, wantKey string
+		name, apiKey, token, tokenFile, wantKey string
 	}{
-		{"a whitespace api key", "   ", "real-token", "TAUTULLI_API_KEY"},
-		{"a tab-only plex token", "real-key", "\t", "PLEX_TOKEN"},
-		{"both blank", " ", "  ", "TAUTULLI_API_KEY"},
+		{"a whitespace api key", "   ", "real-token", "", "TAUTULLI_API_KEY"},
+		{"a tab-only plex token", "real-key", "\t", "", "PLEX_TOKEN"},
+		{"a byte-order mark in the plex token's file beside a valid token", "real-key", "real-token", "\ufeff", "PLEX_TOKEN"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("TAUTULLI_API_KEY", tt.apiKey)
 			t.Setenv("PLEX_TOKEN", tt.token)
+			if tt.tokenFile != "" {
+				path := filepath.Join(t.TempDir(), "plex_token")
+				if err := os.WriteFile(path, []byte(tt.tokenFile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PLEX_TOKEN_FILE", path)
+			}
 
 			_, err := Load()
-			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") {
+			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") && !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+" from ") {
 				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
 			}
 		})
