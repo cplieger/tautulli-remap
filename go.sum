@@ -22,8 +22,8 @@ github.com/cplieger/go/textsafe v1.2.0-dev.3 h1:TvyPxET3BOu9Rflte2zXyILuVtDh3Cv0
 github.com/cplieger/go/textsafe v1.2.0-dev.3/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/go/xmlx v1.2.0-dev.1 h1:ddWy9w6O/HytTidbMhJ/48lm6bsq43E/G7lLIGZosBE=
 github.com/cplieger/go/xmlx v1.2.0-dev.1/go.mod h1:9XU9JYJxrsyCGp1sY2yGIqswAX6k2nXPgBkNfvknNEU=
-github.com/cplieger/plexapi/v4 v4.0.0-dev.22 h1:TO3Y3MMdRihJxBCETgG/EQlt3lxaWBY45CX2dlRMIAc=
-github.com/cplieger/plexapi/v4 v4.0.0-dev.22/go.mod h1:6tCs1tcgrOXIBm9ishseqsvsL3+vL1u4XibRFtzb0zs=
+github.com/cplieger/plexapi/v4 v4.0.0-dev.25 h1:LGcFGx8l1//ZCWs1hL3HWigpLaSqrONM/0nYytbP0ws=
+github.com/cplieger/plexapi/v4 v4.0.0-dev.25/go.mod h1:FvcI9j/mObh3Z5uENn00udcbzCmMf+ITP/puET4ZNIc=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
