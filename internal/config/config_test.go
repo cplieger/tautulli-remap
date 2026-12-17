@@ -331,11 +331,9 @@ func TestLog_logsConfigAttributes(t *testing.T) {
 	}
 }
 
-// TestLoad_remapIntervalDefaultsToResidentIdle pins the getEnv("REMAP_INTERVAL", "off")
-// fallback: with the env var unset, Load must default to resident-idle mode
-// (RemapInterval == 0), not scheduled mode. TestLoadDefaults asserts every
-// other default but omits this one, leaving a mutation of the "off" fallback to
-// any parseable duration undetected.
+// TestLoad_remapIntervalDefaultsToResidentIdle pins that an empty
+// REMAP_INTERVAL selects resident-idle mode (RemapInterval == 0), not
+// scheduled mode.
 func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 	t.Setenv("TAUTULLI_API_KEY", "key")
 	t.Setenv("PLEX_TOKEN", "token")
@@ -351,11 +349,13 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 }
 
 // TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
-// required secret that is empty or holds only spaces, tabs or other invisible
-// characters, inline or in its file: Load refuses it as envx.ErrBlankSecret
-// naming that key, since such a value would only fail upstream
-// authentication. An empty plain variable is blank, not missing. A blank file
-// beside a valid inline value is refused too, never a fallback.
+// required secret with no visible character: a plain variable that is empty
+// or holds only spaces, tabs or other invisible characters while its _FILE
+// setting is unset, or a file holding only such characters. Load refuses it as
+// envx.ErrBlankSecret naming that key and saying it is blank, since such a
+// value would only fail upstream authentication. An empty plain variable is
+// blank, not missing. A blank file beside a valid inline value is refused too,
+// never a fallback.
 func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 	tests := []struct {
 		name, apiKey, token, tokenFile, wantKey string
@@ -381,6 +381,9 @@ func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 			_, err := Load()
 			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") && !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+" from ") {
 				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
+			}
+			if !strings.Contains(err.Error(), " is blank (no visible character)") {
+				t.Errorf("Load() error = %v, want it to say the secret is blank", err)
 			}
 		})
 	}
@@ -418,8 +421,8 @@ func TestLoad_readsTheFileBesideAnEmptyPlainValue(t *testing.T) {
 			attrs[a.Key] = a.Value.String()
 			return true
 		})
-		if r.Level != slog.LevelWarn || len(attrs) != 2 || attrs["key"] != "PLEX_TOKEN" || attrs["file_key"] != "PLEX_TOKEN_FILE" {
-			t.Errorf("envx.secret.key_ignored record = level %v, attrs %v; want WARN with key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE only", r.Level, attrs)
+		if r.Level != slog.LevelWarn || r.NumAttrs() != 2 || attrs["key"] != "PLEX_TOKEN" || attrs["file_key"] != "PLEX_TOKEN_FILE" {
+			t.Errorf("envx.secret.key_ignored record = level %v, %d attrs %v; want WARN with key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE only", r.Level, r.NumAttrs(), attrs)
 		}
 	}
 	if warnings != 1 {
@@ -471,7 +474,7 @@ func TestLoad_maxHistoryRecordsAcceptsPositiveValues(t *testing.T) {
 // MAX_HISTORY_RECORDS sanity cap. A cap of zero or below would abort every run
 // at the first history page, so it is replaced by the default and warned about;
 // zero belongs to the replaced side, which is what separates a cap the operator
-// merely typed wrong from one they meant. An unset or malformed value arrives at
+// merely typed wrong from one they meant. An empty or malformed value arrives at
 // the same default through envx's own fallback and must NOT carry the
 // non-positive warning, since that warning names a cause that does not apply.
 func TestLoad_maxHistoryRecordsFallsBackToDefault(t *testing.T) {
@@ -483,8 +486,8 @@ func TestLoad_maxHistoryRecordsFallsBackToDefault(t *testing.T) {
 		{"zero is replaced", "0", true},
 		{"negative is replaced", "-1", true},
 		{"large negative is replaced", "-500000", true},
-		{"unset falls back silently", "", false},
-		{"malformed falls back silently", "notanumber", false},
+		{"empty falls back silently", "", false},
+		{"malformed falls back without the non-positive warning", "notanumber", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -511,10 +514,10 @@ func TestLoad_maxHistoryRecordsFallsBackToDefault(t *testing.T) {
 	}
 }
 
-// unsetEnv unsets key for the rest of the test and restores its old value
-// after it, through the cleanup t.Setenv registers. Setting a secret to the
-// empty string does not stand in for this: envx reads an empty secret
-// variable as blank, not as unset.
+// unsetEnv makes key absent for the rest of the test: t.Setenv registers the
+// cleanup that restores its old value, or its absence, and os.Unsetenv then
+// removes it. Setting a secret to the empty string does not stand in for
+// this: envx reads an empty secret variable as blank, not as unset.
 func unsetEnv(t *testing.T, key string) {
 	t.Helper()
 	t.Setenv(key, "")
