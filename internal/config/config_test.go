@@ -103,20 +103,23 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+// TestLoad_MissingRequiredEnv pins the only absence envx reports for a
+// required secret: its plain variable and its _FILE setting both unset is a
+// *envx.MissingError naming the plain variable. An empty value is not
+// absence; TestLoad_refusesASecretWithNoVisibleCharacter covers it.
 func TestLoad_MissingRequiredEnv(t *testing.T) {
 	tests := []struct {
-		name      string
-		apiKey    string
-		plexToken string
-		wantKey   envx.Key
+		name    string
+		wantKey envx.Key
+		other   string
 	}{
-		{"missing api key", "", "token", "TAUTULLI_API_KEY"},
-		{"missing plex token", "key", "", "PLEX_TOKEN"},
+		{"missing api key", "TAUTULLI_API_KEY", "PLEX_TOKEN"},
+		{"missing plex token", "PLEX_TOKEN", "TAUTULLI_API_KEY"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("TAUTULLI_API_KEY", tt.apiKey)
-			t.Setenv("PLEX_TOKEN", tt.plexToken)
+			unsetEnv(t, string(tt.wantKey))
+			t.Setenv(tt.other, "set")
 
 			_, err := Load()
 			var merr *envx.MissingError
@@ -348,14 +351,17 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 }
 
 // TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
-// required secret holding only spaces, tabs or other invisible characters,
-// inline or in its file: Load refuses it as envx.ErrBlankSecret naming that
-// key, since such a value would only fail upstream authentication. A blank
-// file beside a valid inline value is refused too, never a fallback.
+// required secret that is empty or holds only spaces, tabs or other invisible
+// characters, inline or in its file: Load refuses it as envx.ErrBlankSecret
+// naming that key, since such a value would only fail upstream
+// authentication. An empty plain variable is blank, not missing. A blank file
+// beside a valid inline value is refused too, never a fallback.
 func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 	tests := []struct {
 		name, apiKey, token, tokenFile, wantKey string
 	}{
+		{"an empty api key", "", "real-token", "", "TAUTULLI_API_KEY"},
+		{"an empty plex token", "real-key", "", "", "PLEX_TOKEN"},
 		{"a whitespace api key", "   ", "real-token", "", "TAUTULLI_API_KEY"},
 		{"a tab-only plex token", "real-key", "\t", "", "PLEX_TOKEN"},
 		{"a byte-order mark in the plex token's file beside a valid token", "real-key", "real-token", "\ufeff", "PLEX_TOKEN"},
@@ -377,6 +383,47 @@ func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
 			}
 		})
+	}
+}
+
+// TestLoad_readsTheFileBesideAnEmptyPlainValue pins what an operator gets
+// who moves a secret into its file but leaves the plain variable set to the
+// empty string: the file's value, and one envx.secret.key_ignored warning
+// naming both settings, which the docs tell them to clear by unsetting it.
+func TestLoad_readsTheFileBesideAnEmptyPlainValue(t *testing.T) {
+	rec := capture.Default(t)
+	t.Setenv("TAUTULLI_API_KEY", "real-key")
+	t.Setenv("PLEX_TOKEN", "")
+	path := filepath.Join(t.TempDir(), "plex_token")
+	if err := os.WriteFile(path, []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLEX_TOKEN_FILE", path)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want the file's token", err)
+	}
+	if got := cfg.PlexToken.Reveal(); got != "file-token" {
+		t.Errorf("PlexToken = %q, want %q from PLEX_TOKEN_FILE", got, "file-token")
+	}
+	warnings := 0
+	for _, r := range rec.Records() {
+		if r.Message != "envx.secret.key_ignored" {
+			continue
+		}
+		warnings++
+		attrs := map[string]string{}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.String()
+			return true
+		})
+		if r.Level != slog.LevelWarn || len(attrs) != 2 || attrs["key"] != "PLEX_TOKEN" || attrs["file_key"] != "PLEX_TOKEN_FILE" {
+			t.Errorf("envx.secret.key_ignored record = level %v, attrs %v; want WARN with key=PLEX_TOKEN file_key=PLEX_TOKEN_FILE only", r.Level, attrs)
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("envx.secret.key_ignored records = %d, want 1", warnings)
 	}
 }
 
@@ -461,6 +508,18 @@ func TestLoad_maxHistoryRecordsFallsBackToDefault(t *testing.T) {
 					tt.raw, gotWarn, tt.wantWarn, logs)
 			}
 		})
+	}
+}
+
+// unsetEnv unsets key for the rest of the test and restores its old value
+// after it, through the cleanup t.Setenv registers. Setting a secret to the
+// empty string does not stand in for this: envx reads an empty secret
+// variable as blank, not as unset.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
 	}
 }
 
