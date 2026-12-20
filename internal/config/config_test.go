@@ -128,10 +128,10 @@ func TestLoad_MissingRequiredEnv(t *testing.T) {
 				t.Fatalf("Load() error = %v (%T), want *envx.MissingError", err, err)
 			}
 			if merr.Key != tt.wantKey {
-				t.Errorf("MissingError.Key = %q, want %q", merr.Key, tt.wantKey)
+				t.Errorf("MissingError.Key = %q, want %q", merr.Key.String(), tt.wantKey.String())
 			}
 			if !strings.Contains(err.Error(), tt.wantKey.String()) {
-				t.Errorf("error message %q does not mention %q", err.Error(), tt.wantKey)
+				t.Errorf("error message %q does not mention %q", err.Error(), tt.wantKey.String())
 			}
 		})
 	}
