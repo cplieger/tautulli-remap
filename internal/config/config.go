@@ -40,18 +40,18 @@ type Config struct {
 // Exported separately so the health subcommand can derive its probe max-age
 // without a full config load, which would fail on secrets the probe doesn't need.
 func RemapInterval() time.Duration {
-	return parseRemapInterval(cmp.Or(envx.String("REMAP_INTERVAL"), "off"))
+	return parseRemapInterval(cmp.Or(envx.String(envx.K("REMAP_INTERVAL")), "off"))
 }
 
 // Load parses environment variables and returns the configuration.
 func Load() (*Config, error) {
 	interval := RemapInterval()
 
-	apiKey, err := envx.Secret("TAUTULLI_API_KEY")
+	apiKey, err := envx.Secret(envx.K("TAUTULLI_API_KEY"))
 	if err != nil {
 		return nil, err
 	}
-	token, err := envx.Secret("PLEX_TOKEN")
+	token, err := envx.Secret(envx.K("PLEX_TOKEN"))
 	if err != nil {
 		return nil, err
 	}
@@ -62,22 +62,22 @@ func Load() (*Config, error) {
 
 	return &Config{
 		Proxy:             proxy,
-		TautulliURL:       cmp.Or(envx.String("TAUTULLI_URL"), "http://tautulli:8181"),
+		TautulliURL:       cmp.Or(envx.String(envx.K("TAUTULLI_URL")), "http://tautulli:8181"),
 		TautulliAPIKey:    apiKey,
-		PlexURL:           cmp.Or(envx.String("PLEX_URL"), "http://plex:32400"),
+		PlexURL:           cmp.Or(envx.String(envx.K("PLEX_URL")), "http://plex:32400"),
 		PlexToken:         token,
 		RemapInterval:     interval,
 		MaxHistoryRecords: maxHistoryRecords(),
-		DryRun:            envx.Bool("DRY_RUN", true),
-		FallbackTitleYear: envx.Bool("FALLBACK_TITLE_YEAR", true),
-		FallbackTitleOnly: envx.Bool("FALLBACK_TITLE_ONLY", false),
+		DryRun:            envx.Bool(envx.K("DRY_RUN"), true),
+		FallbackTitleYear: envx.Bool(envx.K("FALLBACK_TITLE_YEAR"), true),
+		FallbackTitleOnly: envx.Bool(envx.K("FALLBACK_TITLE_ONLY"), false),
 	}, nil
 }
 
 // maxHistoryRecords falls back to the default on non-positive values, which
 // would make every run abort at the first history page.
 func maxHistoryRecords() int {
-	n := envx.Int("MAX_HISTORY_RECORDS", DefaultMaxHistoryRecords)
+	n := envx.Int(envx.K("MAX_HISTORY_RECORDS"), DefaultMaxHistoryRecords)
 	if n <= 0 {
 		slog.Warn("non-positive MAX_HISTORY_RECORDS, using default",
 			"value", n, "default", DefaultMaxHistoryRecords)
