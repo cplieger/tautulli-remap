@@ -113,12 +113,12 @@ func TestLoad_MissingRequiredEnv(t *testing.T) {
 		wantKey envx.Key
 		other   string
 	}{
-		{"missing api key", "TAUTULLI_API_KEY", "PLEX_TOKEN"},
-		{"missing plex token", "PLEX_TOKEN", "TAUTULLI_API_KEY"},
+		{"missing api key", envx.K("TAUTULLI_API_KEY"), "PLEX_TOKEN"},
+		{"missing plex token", envx.K("PLEX_TOKEN"), "TAUTULLI_API_KEY"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			unsetEnv(t, string(tt.wantKey))
+			unsetEnv(t, tt.wantKey.String())
 			t.Setenv(tt.other, "set")
 
 			_, err := Load()
@@ -128,10 +128,10 @@ func TestLoad_MissingRequiredEnv(t *testing.T) {
 				t.Fatalf("Load() error = %v (%T), want *envx.MissingError", err, err)
 			}
 			if merr.Key != tt.wantKey {
-				t.Errorf("MissingError.Key = %q, want %q", merr.Key, tt.wantKey)
+				t.Errorf("MissingError.Key = %q, want %q", merr.Key.String(), tt.wantKey.String())
 			}
-			if !strings.Contains(err.Error(), string(tt.wantKey)) {
-				t.Errorf("error message %q does not mention %q", err.Error(), tt.wantKey)
+			if !strings.Contains(err.Error(), tt.wantKey.String()) {
+				t.Errorf("error message %q does not mention %q", err.Error(), tt.wantKey.String())
 			}
 		})
 	}
