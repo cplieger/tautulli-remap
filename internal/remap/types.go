@@ -51,7 +51,8 @@ const (
 // is never truncated.
 type flexInt int
 
-// flexIntPolicy is jsonx.TolerantZero widened to the full int range.
+// flexIntPolicy is jsonx.TolerantZero with its upper bound raised to
+// math.MaxInt.
 // UnmarshalJSON drops ParseInt64's error, whose text quotes the value, so a
 // malformed token reads 0.
 var flexIntPolicy = func() jsonx.Policy {
