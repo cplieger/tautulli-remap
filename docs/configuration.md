@@ -50,15 +50,15 @@ The container stays healthy whatever a pass's result, and your scheduler reads e
 
 `TAUTULLI_API_KEY_FILE` and `PLEX_TOKEN_FILE` name a file that holds the value, such as a Docker or Podman secret.
 
-- A file setting that is present decides the value, even when the plain variable is also set. A file setting that is empty or holds only spaces stops the container at start, and the plain variable is not used instead.
+- A file setting that is present decides the value, even when the plain variable is also set. A file setting that is empty or holds only white space stops the container at start, and the plain variable is not used instead.
 - With both set, the log says `envx.secret.key_ignored` and names both settings. A plain variable set to an empty value counts as set. When you move a value into a file, remove the plain variable's `environment:` entry and its `.env` value.
 - One trailing line ending is removed from the file's content, and every other byte is kept.
-- A file that is empty or holds only white space or default-ignorable characters, which display as nothing, such as line breaks or a byte-order mark, stops the container at start.
+- A file that is empty or holds only white space, such as line breaks, or default-ignorable characters, such as a byte-order mark, stops the container at start.
 - The path must be written plainly, with no `..` and no doubled or trailing `/`.
 
 With a compose secret named `tautulli_api_key`, set `TAUTULLI_API_KEY_FILE=/run/secrets/tautulli_api_key`, as [Secrets in files](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) shows.
 
-With its `_FILE` setting unset, a plain `TAUTULLI_API_KEY` or `PLEX_TOKEN` that is empty or holds only white space or default-ignorable characters stops the container at start too, with an error that names the variable and says the secret is blank.
+With its `_FILE` setting unset, a plain `TAUTULLI_API_KEY` or `PLEX_TOKEN` that is empty or holds only white space or default-ignorable characters stops the container at start too. The error names the variable and says the secret is blank.
 
 ## The state volume
 
