@@ -344,8 +344,7 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 	}
 }
 
-// The valid inline token beside the blank file makes a fallback succeed, so the
-// file row fails on one.
+// A valid inline token makes an accidental fallback return success.
 func TestLoad_refusesABlankSecret(t *testing.T) {
 	tests := []struct {
 		name, apiKey, token, tokenFile, wantKey string
