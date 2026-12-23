@@ -103,10 +103,6 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-// TestLoad_MissingRequiredEnv pins the only absence envx reports for a
-// required secret: its plain variable and its _FILE setting both unset is a
-// *envx.MissingError naming the plain variable. An empty value is not
-// absence; TestLoad_refusesASecretWithNoVisibleCharacter covers it.
 func TestLoad_MissingRequiredEnv(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -348,15 +344,8 @@ func TestLoad_remapIntervalDefaultsToResidentIdle(t *testing.T) {
 	}
 }
 
-// TestLoad_refusesASecretWithNoVisibleCharacter pins envx's rule for a
-// required secret with no visible character: a plain variable that is empty
-// or holds only spaces, tabs or other invisible characters while its _FILE
-// setting is unset, or a file holding only such characters. Load refuses it as
-// envx.ErrBlankSecret naming that key and saying it is blank, since such a
-// value would only fail upstream authentication. An empty plain variable is
-// blank, not missing. A blank file beside a valid inline value is refused too,
-// never a fallback.
-func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
+// A valid inline token makes an accidental fallback return success.
+func TestLoad_refusesABlankSecret(t *testing.T) {
 	tests := []struct {
 		name, apiKey, token, tokenFile, wantKey string
 	}{
@@ -378,12 +367,14 @@ func TestLoad_refusesASecretWithNoVisibleCharacter(t *testing.T) {
 				t.Setenv("PLEX_TOKEN_FILE", path)
 			}
 
-			_, err := Load()
-			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+":") && !strings.HasPrefix(err.Error(), "secret "+tt.wantKey+" from ") {
-				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret naming %s", err, tt.wantKey)
+			const rule = "(empty or only white space and default-ignorable characters)"
+			want := "secret " + tt.wantKey + ": secret is blank " + rule
+			if tt.tokenFile != "" {
+				want = "secret " + tt.wantKey + " from " + tt.wantKey + "_FILE: secret file is blank " + rule
 			}
-			if !strings.Contains(err.Error(), " is blank (no visible character)") {
-				t.Errorf("Load() error = %v, want it to say the secret is blank", err)
+			_, err := Load()
+			if !errors.Is(err, envx.ErrBlankSecret) || !strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("Load() error = %v, want envx.ErrBlankSecret starting %q", err, want)
 			}
 		})
 	}
