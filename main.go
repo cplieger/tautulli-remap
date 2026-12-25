@@ -13,7 +13,7 @@ import (
 	"syscall"
 
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	appconfig "github.com/cplieger/tautulli-remap/internal/config"
@@ -156,9 +156,7 @@ func finishTrigger(ctx context.Context, ok bool) int {
 }
 
 // buildOrchestrator constructs the Plex, Tautulli, and Orchestrator instances
-// from cfg. The Plex client (plexapi) owns its own hardened transport;
-// Tautulli keeps the app-built one (tautulliHTTPClient). Both send through
-// cfg.Proxy.
+// from cfg. Both clients send through cfg.Proxy.
 func buildOrchestrator(cfg *appconfig.Config) (*orchestrator.Orchestrator, error) {
 	plexClient, err := plex.New(cfg.PlexURL, cfg.PlexToken, cfg.Proxy)
 	if err != nil {

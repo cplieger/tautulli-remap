@@ -82,5 +82,6 @@ With none of them set, the app connects to Tautulli and Plex directly.
 ## Other settings
 
 - `TAUTULLI_URL` can include Tautulli's URL base, such as `http://192.0.2.10:8181/tautulli`, with no trailing `/`.
+- `PLEX_URL` can include the path a reverse proxy serves Plex under. A user, a password, a query or a fragment in it stops the container at start.
 - `MAX_HISTORY_RECORDS` set to 0 or a negative number logs a warning and uses the default, 500,000.
 - Logs are text at the info level, with times in UTC. `TZ` has no effect.

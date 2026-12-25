@@ -1,22 +1,23 @@
 // Package plex adapts the shared github.com/cplieger/plexapi/v4 client to the
-// remap workflow's types. The HTTP transport — token-in-header-only,
-// redirect refusal, same-origin path guard, transparent retry of transient
-// failures, bounded reads — is the library's; this package owns only the
-// mapping into remap.Section / remap.LibItem, the GUID normalization, and
-// the workflow's fail-closed rules.
+// remap workflow's types. The library owns the requests: the token in a
+// header, redirects, retries and bounded reads. This package owns the
+// http.Client that carries them, the mapping into remap.Section /
+// remap.LibItem, the GUID normalization, and the workflow's fail-closed rules.
 package plex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/tautulli-remap/internal/remap"
@@ -30,19 +31,33 @@ import (
 // and credential rather than a server fault.
 var ErrConfig = errors.New("plex refused the request or did not answer as Plex")
 
+// requestTimeout bounds one try of a request, its answer included, and
+// answerTimeout the wait for Plex to begin that answer.
+const (
+	requestTimeout = 2 * time.Minute
+	answerTimeout  = 15 * time.Second
+	// rateLimitWait is the longest wait before a request Plex answered with 429
+	// is sent again.
+	rateLimitWait = 5 * time.Second
+)
+
 // Client is the remap-facing Plex API client.
 type Client struct {
 	api *plexapi.Client
 }
 
-// New builds the client for the given server URL and token. The library
-// validates the URL and installs the hardened transport (refuse-all
-// redirects, header-borne token, retry with Retry-After honoring), which
-// sends through proxy; a nil proxy dials direct.
+// New builds the client for the given server URL and token, which the library
+// validates. It sends through proxy; a nil proxy dials direct.
 func New(plexURL string, token masked.Secret, proxy func(*http.Request) (*url.URL, error)) (*Client, error) {
-	api, err := plexapi.New(plexURL, token, plexapi.WithProxy(proxy))
+	transport := httpclient.Transport(httpclient.WithProxy(proxy), httpclient.WithHeaderTimeout(answerTimeout))
+	api, err := plexapi.New(plexURL, token, &http.Client{Transport: transport, Timeout: requestTimeout},
+		httpclient.WithRateLimitRetry(rateLimitWait),
+		httpclient.WithExhaustedLevel(slog.LevelDebug)) // the orchestrator logs a failed read
 	if err != nil {
 		return nil, fmt.Errorf("plex client: %w", err)
+	}
+	if api.Unencrypted() {
+		slog.Warn(rest.InTheClear, "service", "plex")
 	}
 	return &Client{api: api}, nil
 }
@@ -111,26 +126,19 @@ func (c *Client) Identity(ctx context.Context) (string, error) {
 		}
 		return "", fmt.Errorf("plex identity: %w", err)
 	}
-	// plexapi refuses only an envelope-less answer; an envelope without the
-	// field still decodes, and an empty ID would name no server.
-	if id.MachineIdentifier == "" {
-		return "", fmt.Errorf("%w: plex identity: the answer names no server", ErrConfig)
-	}
 	return id.MachineIdentifier, nil
 }
 
 // isConfigAnswer reports whether err is an answer from the configured address
-// that ErrConfig describes: a non-transient status below 500 (a 3xx redirect
-// plexapi refuses to follow, a 4xx), an answer plexapi could not classify, a
-// body that does not decode as the identity, or one over the read cap.
+// that ErrConfig describes: a non-transient status below 500, a redirect away
+// from it, an answer no Plex server sends, or one over the read cap.
 func isConfigAnswer(err error) bool {
-	if se, ok := errors.AsType[*plexapi.StatusError](err); ok {
+	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
 		return se.Code < 500 && !se.IsTransient()
 	}
-	_, tooLarge := errors.AsType[*plexapi.ResponseTooLargeError](err)
-	_, syntax := errors.AsType[*json.SyntaxError](err)
-	_, wrongType := errors.AsType[*json.UnmarshalTypeError](err)
-	return plexapi.IsUnknownAnswer(err) || tooLarge || syntax || wrongType
+	_, redirected := errors.AsType[*httpclient.RedirectRefusedError](err)
+	_, notPlex := errors.AsType[*rest.AnswerError](err)
+	return redirected || notPlex || httpclient.CauseOf(err) == httpclient.CauseTooLarge
 }
 
 // ResolveEpisodeShow resolves a Plex episode GUID (plex://episode/<hash>)

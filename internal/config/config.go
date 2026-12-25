@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/envx/v3"
-	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/outbound/httpclient"
 )
 
 // DefaultMaxHistoryRecords caps Tautulli history size a run will process;
@@ -63,9 +63,9 @@ func Load() (*Config, error) {
 	return &Config{
 		Proxy:             proxy,
 		TautulliURL:       cmp.Or(envx.String(envx.K("TAUTULLI_URL")), "http://tautulli:8181"),
-		TautulliAPIKey:    apiKey,
+		TautulliAPIKey:    masked.NewSecret(apiKey.Reveal()),
 		PlexURL:           cmp.Or(envx.String(envx.K("PLEX_URL")), "http://plex:32400"),
-		PlexToken:         token,
+		PlexToken:         masked.NewSecret(token.Reveal()),
 		RemapInterval:     interval,
 		MaxHistoryRecords: maxHistoryRecords(),
 		DryRun:            envx.Bool(envx.K("DRY_RUN"), true),
@@ -109,16 +109,14 @@ func parseRemapInterval(raw string) time.Duration {
 	return d
 }
 
-// Log logs the active configuration at startup. It deliberately omits
-// TautulliAPIKey and PlexToken: API tokens are never logged. Do not add them here.
+// Log logs the active configuration at startup, without the API key, the token
+// and the two addresses, which can hold a password.
 func (cfg *Config) Log() {
 	mode := "resident-idle"
 	if cfg.RemapInterval > 0 {
 		mode = cfg.RemapInterval.String()
 	}
 	slog.Info("configuration loaded",
-		"tautulli_url", cfg.TautulliURL,
-		"plex_url", cfg.PlexURL,
 		"dry_run", cfg.DryRun,
 		"fallback_title_year", cfg.FallbackTitleYear,
 		"fallback_title_only", cfg.FallbackTitleOnly,

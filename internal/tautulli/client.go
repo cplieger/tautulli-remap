@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
 
@@ -79,7 +79,7 @@ func New(tautulliURL, apiKey string, httpClient *http.Client) *Client {
 
 // requestURL builds the Tautulli API v2 URL for cmd with the api key and any
 // extra query params. The api key rides in the query string: httpclient redacts it
-// from apiWithRetry's logs and errors, and httpclient.RedactSecret strips it from
+// from apiWithRetry's logs and errors, and httpclient.LogSafeError strips it from
 // bare-API transport errors. cmd and apikey are applied after extra is
 // merged, so a caller-supplied extra can never override them.
 //
@@ -111,11 +111,11 @@ func (c *Client) send(ctx context.Context, cmd string, extra url.Values) ([]byte
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.requestURL(cmd, extra), http.NoBody)
 	if err != nil {
-		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.RedactSecret(err, c.apiKey))
+		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.LogSafeError(err))
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.RedactSecret(err, c.apiKey))
+		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.LogSafeError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -124,15 +124,14 @@ func (c *Client) send(ctx context.Context, cmd string, extra url.Values) ([]byte
 	}
 	body, err := httpclient.ReadLimitedBody(resp.Body, maxTautulliBody)
 	if err != nil {
-		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.RedactSecret(err, c.apiKey))
+		return nil, fmt.Errorf("tautulli %s: %w", cmd, httpclient.LogSafeError(err))
 	}
 	return body, nil
 }
 
 // apiWithRetry performs a GET against the Tautulli API with bounded
-// exponential-backoff retry on 429/5xx (honoring Retry-After) via
-// github.com/cplieger/go/httpclient. 4xx-other-than-429 and non-transient transport
-// errors are returned immediately. The api key (carried in the query string)
+// exponential-backoff retry via github.com/cplieger/go/outbound/httpclient,
+// which honors Retry-After and repeats only what may pass, such as 429 and 503. The api key (carried in the query string)
 // is redacted from any returned error. Only for read commands: a repeated
 // write is applied twice.
 func (c *Client) apiWithRetry(ctx context.Context, cmd string, extra url.Values) ([]byte, error) {

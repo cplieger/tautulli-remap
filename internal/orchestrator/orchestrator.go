@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/tautulli-remap/internal/config"
