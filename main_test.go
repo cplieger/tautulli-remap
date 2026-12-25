@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/masked"
 	appconfig "github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/tautulli"
 )

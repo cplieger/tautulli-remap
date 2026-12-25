@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/envx/v3"
-	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 )
 
@@ -268,15 +268,18 @@ func TestLog_neverLogsSecrets(t *testing.T) {
 	)
 	getLogs := captureLogs(t)
 	(&Config{
-		TautulliURL:    "http://tautulli:8181",
+		TautulliURL:    "http://me:SECRET-PASSWORD@tautulli:8181",
 		TautulliAPIKey: masked.NewSecret(apiKey),
-		PlexURL:        "http://plex:32400",
+		PlexURL:        "http://plex:32400/?X-Plex-Token=" + token,
 		PlexToken:      masked.NewSecret(token),
 		RemapInterval:  24 * time.Hour,
 	}).Log()
 	logs := getLogs()
 	if strings.Contains(logs, apiKey) {
 		t.Errorf("Log leaked the Tautulli API key into logs: %q", logs)
+	}
+	if strings.Contains(logs, "SECRET-PASSWORD") {
+		t.Errorf("Log leaked the password of an address into logs: %q", logs)
 	}
 	if strings.Contains(logs, token) {
 		t.Errorf("Log leaked the Plex token into logs: %q", logs)
@@ -285,16 +288,12 @@ func TestLog_neverLogsSecrets(t *testing.T) {
 
 func TestLog_logsConfigAttributes(t *testing.T) {
 	live := Config{
-		TautulliURL:       "http://tautulli:8181",
-		PlexURL:           "http://plex:32400",
 		DryRun:            false,
 		FallbackTitleYear: true,
 		FallbackTitleOnly: true,
 		RemapInterval:     24 * time.Hour,
 	}
 	dry := Config{
-		TautulliURL:       "http://localhost:8181",
-		PlexURL:           "http://localhost:32400",
 		DryRun:            true,
 		FallbackTitleYear: false,
 		FallbackTitleOnly: false,
@@ -304,16 +303,12 @@ func TestLog_logsConfigAttributes(t *testing.T) {
 		cfg  Config
 		want string
 	}{
-		{"live mode logs tautulli_url", live, "tautulli_url=http://tautulli:8181"},
-		{"live mode logs plex_url", live, "plex_url=http://plex:32400"},
 		{"live mode logs dry_run=false", live, "dry_run=false"},
 		{"live mode logs fallback_title_year=true", live, "fallback_title_year=true"},
 		{"live mode logs fallback_title_only=true", live, "fallback_title_only=true"},
 		{"dry-run mode logs dry_run=true", dry, "dry_run=true"},
 		{"dry-run mode logs fallback_title_year=false", dry, "fallback_title_year=false"},
 		{"dry-run mode logs fallback_title_only=false", dry, "fallback_title_only=false"},
-		{"dry-run mode logs tautulli_url", dry, "tautulli_url=http://localhost:8181"},
-		{"dry-run mode logs plex_url", dry, "plex_url=http://localhost:32400"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

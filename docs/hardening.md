@@ -5,9 +5,9 @@ This page covers how tautulli-remap handles your Tautulli API key and Plex token
 ## Credentials and network
 
 - tautulli-remap opens no port. It connects out only to the Tautulli and Plex addresses you set, through the proxy in `HTTP_PROXY` or `HTTPS_PROXY` if you set one.
-- It never logs the API key or the token. The startup line that lists the settings leaves both out.
+- It never logs the API key or the token. The startup line that lists the settings leaves both out, and the two addresses too, since one can hold a password.
 - The Plex token travels in the `X-Plex-Token` request header, never in the address. Tautulli's API takes its key in the address, so the app removes the key from every error message and log line.
-- Neither client follows a redirect, so the key and token never go to another host.
+- The Tautulli client follows no redirect, and the Plex client only one below the address in `PLEX_URL`, so the key and token never go to another host.
 - A rating key must be a number before it goes into a request path, which blocks path traversal.
 - Every request has a time limit and every answer a size limit. A Tautulli request stops after 2 minutes at most, and a Tautulli answer is read up to 30 MB.
 - Reads from Tautulli and Plex are retried with growing delays, and a server's `Retry-After` is honored. Changes to Tautulli are never retried.
@@ -37,7 +37,8 @@ With `read_only: true`, the 16 MB `/tmp` tmpfs holds the run lock only, which ke
 The image is `gcr.io/distroless/static-debian13:nonroot` with one static Go binary, built from the `golang` Alpine image. It runs as the base image's `nonroot` user and has no shell or package manager. The binary links these modules:
 
 - [cplieger/go/health/v2](https://github.com/cplieger/go/tree/main/health), the health file and its probe
-- [cplieger/go/httpclient](https://github.com/cplieger/go/tree/main/httpclient), retrying Tautulli requests and key removal from errors
+- [cplieger/go/outbound](https://github.com/cplieger/go/tree/main/outbound), the HTTP clients, retries and key removal from errors
+- [cplieger/go/core](https://github.com/cplieger/go/tree/main/core), keeping the key and token out of the logs
 - [cplieger/plexapi](https://github.com/cplieger/plexapi), the Plex client
 - [cplieger/go/scheduler](https://github.com/cplieger/go/tree/main/scheduler), the timer and the run lock
 - [cplieger/go/filesafe](https://github.com/cplieger/go/tree/main/filesafe), the state file's atomic writes and bounded reads

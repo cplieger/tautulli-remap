@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )
