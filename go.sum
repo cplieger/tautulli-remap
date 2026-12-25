@@ -1,5 +1,5 @@
-github.com/cplieger/go/core v1.0.0-dev.2 h1:BmrAOc03ulml2f1wMRENHSrPeKN9TpDL2CtNPuoimDg=
-github.com/cplieger/go/core v1.0.0-dev.2/go.mod h1:R5SA03YF4OhOyyyNCrcsk+QN98CXMpOo89dhp3YaRvk=
+github.com/cplieger/go/core v1.0.0-dev.3 h1:T/v6KVspbqcIezAA+UgUBRsHjcucidEHgVNhLri+7vg=
+github.com/cplieger/go/core v1.0.0-dev.3/go.mod h1:R5SA03YF4OhOyyyNCrcsk+QN98CXMpOo89dhp3YaRvk=
 github.com/cplieger/go/envx/v3 v3.0.0-dev.22 h1:zN3oRe7J0pjf7T61t2rFflwN1tgEIbtTFQvq3vc3NIs=
 github.com/cplieger/go/envx/v3 v3.0.0-dev.22/go.mod h1:0LwQVz+zKHv3FM3CczKK+GugpSjeLEeb4aVoAtMzQe0=
 github.com/cplieger/go/filesafe v1.3.0-dev.18 h1:9109ZWDqYkatWpa1kRV3hTFLi3SFJi1ahxzeIV6N6do=
