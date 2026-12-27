@@ -19,7 +19,7 @@ require (
 )
 
 require (
-	github.com/cplieger/go/masked v1.1.0-dev.3 // indirect
+	github.com/cplieger/go/masked v1.1.0-dev.4 // indirect
 	github.com/cplieger/go/pathinside v1.2.0-dev.4 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
