@@ -18,7 +18,7 @@ import (
 	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/outbound/rest"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/tautulli-remap/internal/remap"
 )

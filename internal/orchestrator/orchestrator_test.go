@@ -22,7 +22,7 @@ import (
 
 	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"

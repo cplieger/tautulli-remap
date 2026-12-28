@@ -12,7 +12,7 @@ import (
 
 	"github.com/cplieger/go/keyenc"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // collidingFetcher returns its sections and per-section items verbatim, so a test can place two

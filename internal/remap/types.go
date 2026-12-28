@@ -4,7 +4,7 @@ import (
 	"math"
 
 	"github.com/cplieger/go/jsonx/v2"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // MediaType represents the type of media item.

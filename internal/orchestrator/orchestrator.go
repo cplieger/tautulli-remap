@@ -15,7 +15,7 @@ import (
 
 	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/tautulli-remap/internal/config"
 	"github.com/cplieger/tautulli-remap/internal/plex"
 	"github.com/cplieger/tautulli-remap/internal/remap"

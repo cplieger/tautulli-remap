@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cplieger/go/keyenc"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"golang.org/x/sync/errgroup"
 )
 
