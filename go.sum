@@ -18,8 +18,8 @@ github.com/cplieger/go/pathinside v1.2.0-dev.4 h1:2PNIZMkGcaJ7hr/98SaxsNTb5ZoRU6
 github.com/cplieger/go/pathinside v1.2.0-dev.4/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.31 h1:8RAYUeS1LwjQlEFojO5P3GQMuXxWHrvZF/0tQKkogTg=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.31/go.mod h1:gIy844ZceYLk096FJGtTBMCU9WhCci0vhn9BdNmzPm4=
-github.com/cplieger/go/slogx v1.2.0-dev.7 h1:w1zRNhg0aFCCrTi/9+YGujxMupS5P2RheXF4PnObS9U=
-github.com/cplieger/go/slogx v1.2.0-dev.7/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
+github.com/cplieger/go/slogx v1.2.0-dev.8 h1:yD0oye2EVMZpjTUQDBfQLZD1TWN8TjQhm4o0uOy5CYE=
+github.com/cplieger/go/slogx v1.2.0-dev.8/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
 github.com/cplieger/go/textsafe v1.2.0-dev.3 h1:TvyPxET3BOu9Rflte2zXyILuVtDh3Cv0vBol3RBQ/C8=
 github.com/cplieger/go/textsafe v1.2.0-dev.3/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/plexapi/v4 v4.0.0-dev.49 h1:Kr8zxpwv5/Doqu2U2uSOVmJ7SM98rfXPidY6iicGNfQ=
