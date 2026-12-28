@@ -20,8 +20,8 @@ github.com/cplieger/go/scheduler/v3 v3.0.0-dev.32 h1:PtgFNs+35Bh/BKAJZsd2kywp+rX
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.32/go.mod h1:9f3j5PpQcINnkaI6CVt2Mu+Z4DYvu5urOEd7IVAMzWs=
 github.com/cplieger/go/slogx v1.2.0-dev.8 h1:yD0oye2EVMZpjTUQDBfQLZD1TWN8TjQhm4o0uOy5CYE=
 github.com/cplieger/go/slogx v1.2.0-dev.8/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
-github.com/cplieger/go/textsafe v1.2.0-dev.3 h1:TvyPxET3BOu9Rflte2zXyILuVtDh3Cv0vBol3RBQ/C8=
-github.com/cplieger/go/textsafe v1.2.0-dev.3/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
+github.com/cplieger/go/textsafe v1.2.0-dev.4 h1:1Xwmtg/8Tls/VBLXJ3MmWyi2VBXwamdkFYgB93Y5/vg=
+github.com/cplieger/go/textsafe v1.2.0-dev.4/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/plexapi/v4 v4.0.0-dev.49 h1:Kr8zxpwv5/Doqu2U2uSOVmJ7SM98rfXPidY6iicGNfQ=
 github.com/cplieger/plexapi/v4 v4.0.0-dev.49/go.mod h1:ta/xkcRqpOOp22/ZhrNu5+1XIpCLhLfDFZooMEoSGqU=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
