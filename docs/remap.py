@@ -4,7 +4,13 @@
 Tautulli starts it by itself: a notification agent "Script" with the trigger "Recently Added", the argument --do for
 that trigger and a script timeout of 900. Without --do it only says what it would change.
 """
-import configparser, fcntl, json, os, sqlite3, sys, time
+import configparser
+import fcntl
+import json
+import os
+import sqlite3
+import sys
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -30,8 +36,8 @@ class Stay(HTTPRedirectHandler):
         return None
 
 
-def get(url, headers={}, **query):
-    with build_opener(Stay).open(Request(f"{url}?{urlencode(query)}", headers=headers), timeout=60) as answer:
+def get(url, headers=None, **query):
+    with build_opener(Stay).open(Request(f"{url}?{urlencode(query)}", headers=headers or {}), timeout=60) as answer:
         return json.load(answer)
 
 
@@ -102,11 +108,12 @@ def moved(db):
 
 def alone(path="/config/remap.lock"):
     """Wait for a run before this one. The time on the file is when the last run that did its work had its turn."""
-    lock, started = open(path, "a"), time.time()  # in this order: the first run creates the file
+    # In this order: the first run creates the file. The lock is held until the script ends.
+    lock, started = os.open(path, os.O_CREAT | os.O_WRONLY, 0o644), time.time()
     fcntl.flock(lock, fcntl.LOCK_EX)
-    if os.fstat(lock.fileno()).st_mtime > started:
+    if os.fstat(lock).st_mtime > started:
         sys.exit()  # it began after this start, so it has seen every title there is
-    return lock, time.time()  # the lock is held until the script ends
+    return lock, time.time()
 
 
 if __name__ == "__main__":
@@ -123,4 +130,4 @@ if __name__ == "__main__":
                      single_update="false" if n else "true")
     print(f"{len(found)} titles " + ("moved" if DO else "to move"))
     if DO:
-        os.utime(lock.name, (turn, turn))
+        os.utime(lock, (turn, turn))
