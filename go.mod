@@ -10,7 +10,7 @@ require (
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2
 	github.com/cplieger/go/keyenc v1.4.0-dev.4
 	github.com/cplieger/go/outbound v1.0.0-dev.6
-	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.34
+	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.37
 	github.com/cplieger/go/slogx v1.2.0-dev.8
 	github.com/cplieger/go/textsafe v1.2.0-dev.4
 	github.com/cplieger/plexapi/v4 v4.0.0-dev.49
