@@ -1,6 +1,8 @@
 # tautulli-remap
 
 > **This repository is archived.** Tautulli can start a script each time Plex adds a title, so this job needs no container of its own. [Repair the history with a script](docs/script.md) has the script and shows how to set it up. The images can still be pulled, but they get no more updates.
+>
+> This page describes version 3, which exists only as test versions. `latest` is version 2.4.5, and [its own page](https://github.com/cplieger/tautulli-remap/blob/main/README.md) fits it.
 
 [![Image Size](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cplieger/tautulli-remap/badges/size.json)](https://github.com/cplieger/tautulli-remap/pkgs/container/tautulli-remap) [![Platforms](https://img.shields.io/badge/platforms-amd64%20%7C%20arm64-blue)](https://github.com/cplieger/tautulli-remap/pkgs/container/tautulli-remap) [![base: Distroless](https://img.shields.io/badge/base-Distroless_nonroot-4285F4?logo=google)](https://github.com/cplieger/tautulli-remap/blob/main/Dockerfile) [![Mutation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cplieger/tautulli-remap/badges/mutation.json)](https://github.com/cplieger/tautulli-remap/issues?q=label%3Agremlins-tracker) [![SBOM](https://img.shields.io/badge/SBOM-SPDX-1D4ED8)](https://github.com/cplieger/tautulli-remap/releases)
 
